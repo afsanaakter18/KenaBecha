@@ -31,11 +31,8 @@ const POS_CUSTOMERS = [
  * Enterprise Retail POS (Point of Sale) Component
  */
 export default function POS() {
-  const [products] = useState(INITIAL_PRODUCTS);
-  const [cart, setCart] = useState([
-    { ...INITIAL_PRODUCTS[0], qty: 1 },
-    { ...INITIAL_PRODUCTS[1], qty: 2 },
-  ]);
+  const [products, setProducts] = useState(INITIAL_PRODUCTS);
+  const [cart, setCart] = useState([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
@@ -68,17 +65,16 @@ export default function POS() {
 
   // Add to cart handler
   const handleAddToCart = (product) => {
-    if (product.stock === 0) {
-      alert('Product is Out of Stock!');
+    const existing = cart.find((item) => item.id === product.id);
+    const inCartQty = existing ? existing.qty : 0;
+    const available = product.stock - inCartQty;
+
+    if (available <= 0) {
+      alert(`No more available stock for "${product.name}".`);
       return;
     }
 
-    const existing = cart.find((item) => item.id === product.id);
     if (existing) {
-      if (existing.qty >= product.stock) {
-        alert(`Cannot add more than available inventory (${product.stock} units)`);
-        return;
-      }
       setCart(
         cart.map((item) =>
           item.id === product.id ? { ...item, qty: item.qty + 1 } : item
@@ -94,15 +90,17 @@ export default function POS() {
     const item = cart.find((i) => i.id === productId);
     if (!item) return;
 
+    const original = products.find((p) => p.id === productId);
+    if (!original) return;
+
     const newQty = item.qty + delta;
     if (newQty <= 0) {
       handleRemoveItem(productId);
       return;
     }
 
-    const original = products.find((p) => p.id === productId);
-    if (original && newQty > original.stock) {
-      alert(`Maximum available stock reached (${original.stock})`);
+    if (newQty > original.stock) {
+      alert(`Cannot add more than available inventory (${original.stock} units) for "${original.name}".`);
       return;
     }
 
@@ -135,6 +133,12 @@ export default function POS() {
     );
 
     if (matched) {
+      const inCart = cart.find((item) => item.id === matched.id)?.qty || 0;
+      if (matched.stock - inCart <= 0) {
+        alert(`"${matched.name}" is out of available stock.`);
+        setBarcodeInput('');
+        return;
+      }
       handleAddToCart(matched);
       setBarcodeInput('');
     } else {
@@ -193,6 +197,20 @@ export default function POS() {
       tenderedAmount: Number(tenderedAmount) || totalPayable,
       changeDue,
     };
+
+    // Permanently deduct stock only after a successful checkout
+    setProducts((prevProducts) =>
+      prevProducts.map((p) => {
+        const cartItem = cart.find((item) => item.id === p.id);
+        if (cartItem) {
+          return {
+            ...p,
+            stock: Math.max(0, p.stock - cartItem.qty),
+          };
+        }
+        return p;
+      })
+    );
 
     setCompletedOrder(orderRecord);
     setReceiptModalOpen(true);
@@ -277,7 +295,9 @@ export default function POS() {
           {/* Product Cards Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
             {filteredProducts.map((product) => {
-              const isOutOfStock = product.stock === 0;
+              const inCartQty = cart.find((item) => item.id === product.id)?.qty || 0;
+              const availableStock = Math.max(0, product.stock - inCartQty);
+              const isOutOfStock = availableStock === 0;
 
               return (
                 <button
@@ -298,12 +318,12 @@ export default function POS() {
                         className={`font-semibold ${
                           isOutOfStock
                             ? 'text-rose-600'
-                            : product.stock <= product.minStock
+                            : availableStock <= product.minStock
                             ? 'text-amber-600'
                             : 'text-emerald-600'
                         }`}
                       >
-                        {isOutOfStock ? '0 Stock' : `${product.stock} left`}
+                        {isOutOfStock ? '0 Stock' : `${availableStock} left`}
                       </span>
                     </div>
 
