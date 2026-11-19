@@ -3,6 +3,7 @@ import {
   Warehouse,
   Boxes,
   AlertTriangle,
+  RotateCcw,
   Plus,
 } from 'lucide-react';
 import { PageHeader, Modal } from '../../components/common';
