@@ -5,6 +5,7 @@ import DashboardLayout from './layouts/DashboardLayout';
 // Application Module Pages
 import Dashboard from './pages/dashboard/Dashboard';
 import POS from './pages/pos/POS';
+import Sales from './pages/sales/Sales';
 import Products from './pages/products/Products';
 import Inventory from './pages/inventory/Inventory';
 import Customers from './pages/customers/Customers';
@@ -23,6 +24,7 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="pos" element={<POS />} />
+          <Route path="sales" element={<Sales />} />
           <Route path="products" element={<Products />} />
           <Route path="inventory" element={<Inventory />} />
           <Route path="customers" element={<Customers />} />
