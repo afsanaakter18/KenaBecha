@@ -180,14 +180,14 @@ export function Sidebar({
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-xs transition-opacity duration-300 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-xs transition-opacity duration-300 lg:hidden no-print"
           aria-hidden="true"
         />
       )}
 
       {/* Sidebar Navigation Container */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-72 flex-col bg-slate-900 border-r border-slate-800/80 text-slate-200 transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-72 flex-col bg-slate-900 border-r border-slate-800/80 text-slate-200 transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 no-print ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         aria-label="Dashboard Sidebar"

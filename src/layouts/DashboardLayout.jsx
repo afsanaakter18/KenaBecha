@@ -15,7 +15,7 @@ export default function DashboardLayout() {
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans">
+    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans app-layout-shell">
       {/* KenaBecha Responsive Sidebar */}
       <Sidebar
         isOpen={isSidebarOpen}
@@ -26,7 +26,7 @@ export default function DashboardLayout() {
       />
 
       {/* Main Content Viewport */}
-      <div className="flex flex-1 flex-col min-w-0 overflow-y-auto">
+      <div className="flex flex-1 flex-col min-w-0 overflow-y-auto app-main-viewport">
         {/* Enterprise Top Header (Desktop & Mobile) */}
         <TopHeader
           onOpenSidebar={() => setIsSidebarOpen(true)}
@@ -34,7 +34,7 @@ export default function DashboardLayout() {
         />
 
         {/* Page Content Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 app-main-content">
           <Outlet />
         </main>
       </div>

@@ -1,2 +1,130 @@
-
 @import "tailwindcss";
+
+/* ==========================================================================
+   PRINT STYLES: KENABECHA RETAIL POS RECEIPT PRINTING
+   ========================================================================== */
+
+@page {
+  size: auto;
+  margin: 6mm;
+}
+
+@media print {
+  /* 1. Hide all application navigation, headers, sidebars, interactive controls & action buttons */
+  .no-print,
+  header,
+  aside,
+  nav,
+  button,
+  input,
+  select,
+  textarea,
+  [role="dialog"] button,
+  .modal-overlay-wrapper > div[aria-hidden="true"] {
+    display: none !important;
+  }
+
+  /* 2. Reset document root, body, and layout viewports */
+  html,
+  body {
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #root,
+  .app-layout-shell,
+  .app-main-viewport,
+  .app-main-content,
+  .pos-page-container {
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  /* 3. Neutralize modal overlay wrapper and dialog card for print presentation */
+  .modal-overlay-wrapper {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    overflow: visible !important;
+    z-index: auto !important;
+  }
+
+  .modal-dialog-card {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    transform: none !important;
+    animation: none !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+  }
+
+  .modal-dialog-body {
+    padding: 0 !important;
+    margin: 0 auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  /* 4. Dedicated 80mm Thermal Receipt / A4 Print Container */
+  .pos-receipt-print {
+    display: block !important;
+    width: 80mm !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    padding: 12px 10px !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1px dashed #333333 !important;
+    border-radius: 2px !important;
+    box-shadow: none !important;
+    font-family: 'Courier New', Courier, 'Lucida Console', Monaco, monospace !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  /* 5. Crisp high-contrast monochrome printing */
+  .pos-receipt-print * {
+    color: #000000 !important;
+    text-shadow: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  .pos-receipt-print .border-dashed {
+    border-color: #000000 !important;
+    border-style: dashed !important;
+  }
+
+  .pos-receipt-print .receipt-item-name {
+    white-space: normal !important;
+    max-width: 65% !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+  }
+}

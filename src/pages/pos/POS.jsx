@@ -219,24 +219,26 @@ export default function POS() {
   };
 
   return (
-    <div className="space-y-5 max-w-7xl w-full mx-auto">
-      {/* 1. Header */}
-      <PageHeader
-        title="Point of Sale (POS)"
-        subtitle="High-speed checkout terminal for retail counters and cashier operations."
-        badge="Terminal #01"
-        breadcrumbs={[{ label: 'POS Terminal' }]}
-      >
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            Scanner Active
-          </span>
-        </div>
-      </PageHeader>
+    <div className="space-y-5 max-w-7xl w-full mx-auto pos-page-container">
+      {/* Main Interactive POS Area (Hidden during receipt printing) */}
+      <div className="no-print space-y-5">
+        {/* 1. Header */}
+        <PageHeader
+          title="Point of Sale (POS)"
+          subtitle="High-speed checkout terminal for retail counters and cashier operations."
+          badge="Terminal #01"
+          breadcrumbs={[{ label: 'POS Terminal' }]}
+        >
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              Scanner Active
+            </span>
+          </div>
+        </PageHeader>
 
-      {/* 2. Main POS Grid: Product Catalog (Left) + Cart & Checkout (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* 2. Main POS Grid: Product Catalog (Left) + Cart & Checkout (Right) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Column: Product Catalog (7 cols on desktop) */}
         <div className="lg:col-span-7 xl:col-span-8 space-y-4">
           {/* Search & Barcode Bar */}
@@ -564,6 +566,7 @@ export default function POS() {
           </div>
         </div>
       </div>
+    </div>
 
       {/* Printable Receipt Preview Modal */}
       {completedOrder && (
@@ -595,7 +598,10 @@ export default function POS() {
           }
         >
           {/* Thermal Receipt Style Box */}
-          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 font-mono text-xs space-y-3">
+          <div
+            id="pos-receipt-print"
+            className="bg-slate-50 p-4 rounded-xl border border-slate-200 font-mono text-xs space-y-3 pos-receipt-print"
+          >
             <div className="text-center border-b border-dashed border-slate-300 pb-3">
               <h4 className="font-bold text-sm text-slate-900">KenaBecha Super Store</h4>
               <p className="text-[10px] text-slate-500">Mirpur-10 Main Outlet, Dhaka</p>
@@ -612,11 +618,11 @@ export default function POS() {
             {/* Itemized Table */}
             <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1">
               {completedOrder.items.map((it) => (
-                <div key={it.id} className="flex justify-between text-[11px]">
-                  <span className="truncate max-w-[180px]">
+                <div key={it.id} className="flex justify-between text-[11px] gap-2">
+                  <span className="truncate max-w-[180px] receipt-item-name">
                     {it.name} x {it.qty}
                   </span>
-                  <span>৳{(it.sellingPrice * it.qty).toLocaleString()}</span>
+                  <span className="shrink-0 font-medium">৳{(it.sellingPrice * it.qty).toLocaleString()}</span>
                 </div>
               ))}
             </div>
