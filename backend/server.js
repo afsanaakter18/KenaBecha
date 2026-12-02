@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import pool from "./config/db.js";
+import productRoutes from "./routes/productRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -38,6 +39,20 @@ app.get("/api/db-test", async (req, res) => {
       error: error.code || "DATABASE_CONNECTION_ERROR",
     });
   }
+});
+
+// Product routes
+app.use("/api/products", productRoutes);
+
+// Handle invalid JSON request bodies consistently
+app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid JSON payload",
+    });
+  }
+  next(err);
 });
 
 // Start the server
