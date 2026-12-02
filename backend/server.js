@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import pool from "./config/db.js";
 import productRoutes from "./routes/productRoutes.js";
+import categoryRoutes from "./routes/categoryRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -41,8 +42,9 @@ app.get("/api/db-test", async (req, res) => {
   }
 });
 
-// Product routes
+// Product & category routes
 app.use("/api/products", productRoutes);
+app.use("/api/categories", categoryRoutes);
 
 // Handle invalid JSON request bodies consistently
 app.use((err, req, res, next) => {
