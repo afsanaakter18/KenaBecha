@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   XCircle,
   Plus,
   Search,
@@ -11,6 +12,8 @@ import {
   Pencil,
   Trash2,
   RotateCcw,
+  RefreshCw,
+  Loader2,
   ChevronLeft,
   ChevronRight,
   Layers,
@@ -18,14 +21,42 @@ import {
 } from 'lucide-react';
 import { StatCard } from '../../components/dashboard';
 import { PageHeader, StatusBadge, Modal } from '../../components/common';
-import { INITIAL_PRODUCTS } from './mockProducts';
+
+const PRODUCTS_API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/products`;
+
+/**
+ * Map a product record returned by GET /api/products (MySQL)
+ * into the camelCase format used by the frontend UI.
+ */
+function mapBackendProduct(item) {
+  return {
+    id: item.id,
+    categoryId: item.category_id ?? null,
+    name: item.name ?? '',
+    sku: item.sku ?? '',
+    barcode: item.barcode ?? '',
+    description: item.description ?? '',
+    category: item.category_name || 'Uncategorized',
+    sellingPrice: Number(item.selling_price ?? 0),
+    costPrice: Number(item.cost_price ?? 0),
+    stock: Number(item.stock_quantity ?? 0),
+    minStock: Number(item.min_stock_level ?? 0),
+    unit: item.unit || 'piece',
+    isActive: Boolean(item.is_active),
+    createdAt: item.created_at ?? null,
+    updatedAt: item.updated_at ?? null,
+  };
+}
 
 /**
  * Enterprise Product Management Module
  */
 export default function Products() {
-  // Product dataset in React state (frontend-only)
-  const [products, setProducts] = useState(INITIAL_PRODUCTS);
+  // Product dataset fetched from MySQL backend
+  const [products, setProducts] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [reloadCount, setReloadCount] = useState(0);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -52,6 +83,56 @@ export default function Products() {
     minStock: '',
     unit: 'piece',
   });
+
+  // Retry fetching products after an error
+  const handleRetryFetch = () => {
+    setIsLoading(true);
+    setError(null);
+    setReloadCount((count) => count + 1);
+  };
+
+  // Fetch active products from the Express + MySQL backend
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadProducts() {
+      try {
+        const response = await fetch(PRODUCTS_API_URL, {
+          signal: controller.signal,
+        });
+        let result = null;
+
+        try {
+          result = await response.json();
+        } catch {
+          // Ignore non-JSON body so we fall through to the status error below
+        }
+
+        if (!response.ok || !result?.success) {
+          throw new Error(
+            result?.message || `Failed to load products (HTTP ${response.status})`
+          );
+        }
+
+        const rows = Array.isArray(result.data) ? result.data : [];
+        setProducts(rows.map(mapBackendProduct));
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setError(
+          err.message === 'Failed to fetch'
+            ? 'Could not reach the backend server. Please make sure the server is running on http://localhost:5000 and try again.'
+            : err.message || 'Unable to load products right now. Please try again.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadProducts();
+    return () => controller.abort();
+  }, [reloadCount]);
 
   // Calculate Summary Metrics dynamically from the dataset
   const totalProducts = products.length;
@@ -221,11 +302,11 @@ export default function Products() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           title="Total Products"
-          value={totalProducts}
+          value={isLoading ? '—' : totalProducts}
           icon={Package}
           colorScheme="blue"
           trend={{
-            value: `${totalProducts} SKUs`,
+            value: isLoading ? 'Loading...' : `${totalProducts} SKUs`,
             isPositive: true,
             label: 'active catalog',
           }}
@@ -234,11 +315,13 @@ export default function Products() {
 
         <StatCard
           title="In Stock"
-          value={inStockCount}
+          value={isLoading ? '—' : inStockCount}
           icon={CheckCircle2}
           colorScheme="emerald"
           trend={{
-            value: `${Math.round((inStockCount / (totalProducts || 1)) * 100)}%`,
+            value: isLoading
+              ? 'Loading...'
+              : `${Math.round((inStockCount / (totalProducts || 1)) * 100)}%`,
             isPositive: true,
             label: 'healthy stock',
           }}
@@ -247,7 +330,7 @@ export default function Products() {
 
         <StatCard
           title="Low Stock"
-          value={lowStockCount}
+          value={isLoading ? '—' : lowStockCount}
           icon={AlertTriangle}
           colorScheme="amber"
           trend={{
@@ -260,7 +343,7 @@ export default function Products() {
 
         <StatCard
           title="Out of Stock"
-          value={outOfStockCount}
+          value={isLoading ? '—' : outOfStockCount}
           icon={XCircle}
           colorScheme="rose"
           trend={{
@@ -346,11 +429,19 @@ export default function Products() {
         {/* Results Counter */}
         <div className="flex items-center justify-between text-xs text-slate-500 px-1">
           <span>
-            Showing <strong className="text-slate-800">{filteredProducts.length}</strong> of{' '}
-            <strong className="text-slate-800">{totalProducts}</strong> products
-            {hasActiveFilters && ' (filtered)'}
+            {isLoading ? (
+              'Loading products...'
+            ) : error ? (
+              'Unable to load products'
+            ) : (
+              <>
+                Showing <strong className="text-slate-800">{filteredProducts.length}</strong> of{' '}
+                <strong className="text-slate-800">{totalProducts}</strong> products
+                {hasActiveFilters && ' (filtered)'}
+              </>
+            )}
           </span>
-          {hasActiveFilters && (
+          {!isLoading && !error && hasActiveFilters && (
             <span className="text-[11px] text-blue-600 font-medium flex items-center gap-1">
               <Sparkles className="h-3 w-3" />
               Active Filter
@@ -374,7 +465,45 @@ export default function Products() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {paginatedProducts.length > 0 ? (
+              {isLoading ? (
+                <tr>
+                  <td colSpan="8" className="py-12 text-center">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600">
+                        <Loader2 className="h-6 w-6 animate-spin" />
+                      </div>
+                      <p className="text-sm font-semibold text-slate-800">
+                        Loading products...
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Fetching active catalog items from the database.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="8" className="py-12 text-center">
+                    <div className="flex flex-col items-center justify-center space-y-2 max-w-md mx-auto">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                        <AlertCircle className="h-6 w-6" />
+                      </div>
+                      <p className="text-sm font-semibold text-slate-800">
+                        Unable to load products
+                      </p>
+                      <p className="text-xs text-slate-500">{error}</p>
+                      <button
+                        type="button"
+                        onClick={handleRetryFetch}
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Try Again</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : paginatedProducts.length > 0 ? (
                 paginatedProducts.map((product) => {
                   const statusLabel =
                     product.stock === 0
@@ -461,6 +590,30 @@ export default function Products() {
                     </tr>
                   );
                 })
+              ) : totalProducts === 0 ? (
+                <tr>
+                  <td colSpan="8" className="py-12 text-center">
+                    <div className="flex flex-col items-center justify-center space-y-2 max-w-md mx-auto">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                        <Package className="h-6 w-6" />
+                      </div>
+                      <p className="text-sm font-semibold text-slate-800">
+                        No products yet
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Your catalog is currently empty. Add your first product to start managing inventory.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setIsAddModalOpen(true)}
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add Product</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
               ) : (
                 <tr>
                   <td colSpan="8" className="py-12 text-center">
@@ -488,7 +641,7 @@ export default function Products() {
         </div>
 
         {/* Pagination Toolbar */}
-        {filteredProducts.length > 0 && (
+        {!isLoading && !error && filteredProducts.length > 0 && (
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-t border-slate-100 pt-4">
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <span>Show</span>
