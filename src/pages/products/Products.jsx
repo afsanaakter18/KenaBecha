@@ -19,12 +19,15 @@ import {
   ChevronRight,
   Layers,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import { StatCard } from '../../components/dashboard';
 import { PageHeader, StatusBadge, Modal } from '../../components/common';
+import CatalogImportModal from './CatalogImportModal';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const PRODUCTS_API_URL = `${API_BASE_URL}/api/products`;
+const IMPORT_API_URL = `${PRODUCTS_API_URL}/import`;
 const CATEGORIES_API_URL = `${API_BASE_URL}/api/categories`;
 
 const EMPTY_FORM = {
@@ -365,6 +368,7 @@ export default function Products() {
 
   // Modal & mutation states
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [deleteConfirmProduct, setDeleteConfirmProduct] = useState(null);
 
@@ -712,14 +716,25 @@ export default function Products() {
         badge="Catalog"
         breadcrumbs={[{ label: 'Products' }]}
       >
-        <button
-          type="button"
-          onClick={handleOpenAdd}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-blue-700 transition-colors cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Add Product</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsImportModalOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 shadow-xs hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <Upload className="h-4 w-4 text-slate-500" />
+            <span>Import Catalog</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAdd}
+            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-blue-700 transition-colors cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add Product</span>
+          </button>
+        </div>
       </PageHeader>
 
       {/* Success Feedback Banner */}
@@ -985,7 +1000,12 @@ export default function Products() {
                       </td>
 
                       <td className="py-3.5 text-right font-mono text-xs text-slate-500">
-                        ৳{product.costPrice.toLocaleString()}
+                        <div>৳{product.costPrice.toLocaleString()}</div>
+                        {product.costPrice === 0 && (
+                          <div className="text-[10px] font-sans text-amber-600">
+                            Unverified placeholder
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 text-center">
@@ -1100,6 +1120,8 @@ export default function Products() {
                 <option value={8}>8</option>
                 <option value={10}>10</option>
                 <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
               </select>
               <span>per page</span>
               <span className="text-slate-300">|</span>
@@ -1138,6 +1160,22 @@ export default function Products() {
           </div>
         )}
       </div>
+
+      {/* Import Catalog Modal */}
+      <CatalogImportModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        importApiUrl={IMPORT_API_URL}
+        onImportComplete={(summary) => {
+          setIsImportModalOpen(false);
+          setCurrentPage(1);
+          setIsLoading(true);
+          setReloadCount((count) => count + 1);
+          setFeedback(
+            `Imported ${summary.insertedCount} products (${summary.categoriesCreatedCount} new categories, ${summary.skippedCount} skipped).`
+          );
+        }}
+      />
 
       {/* Add Product Modal */}
       <Modal

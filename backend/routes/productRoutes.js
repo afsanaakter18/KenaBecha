@@ -1,5 +1,9 @@
 import express from "express";
 import pool from "../config/db.js";
+import {
+  executeCatalogImport,
+  loadVerifiedCatalogFromDisk,
+} from "../utils/catalogImport.js";
 
 const router = express.Router();
 
@@ -196,6 +200,51 @@ router.get("/", async (req, res) => {
   } catch (error) {
     console.error("Get products failed:", error.message);
     sendError(res, 500, "Failed to fetch products");
+  }
+});
+
+// POST /api/products/import - dry-run preview or transactional bulk catalog import
+router.post("/import", async (req, res) => {
+  const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+  // Default to dryRun = true unless explicitly confirmed as false
+  const dryRun = body.dryRun !== false;
+  const duplicateStrategy = body.duplicateStrategy === "update" ? "update" : "skip";
+
+  try {
+    let products = body.products;
+    if (body.source === "verified-catalog") {
+      products = await loadVerifiedCatalogFromDisk();
+    }
+
+    if (!Array.isArray(products) || products.length === 0) {
+      return sendError(
+        res,
+        400,
+        "Provide a non-empty products array or source: 'verified-catalog'"
+      );
+    }
+
+    const summary = await executeCatalogImport({
+      pool,
+      products,
+      dryRun,
+      duplicateStrategy,
+    });
+
+    res.status(dryRun ? 200 : 201).json({
+      success: true,
+      message: dryRun
+        ? "Dry-run preview completed (no database changes made)"
+        : `Catalog import completed: ${summary.insertedCount} inserted, ${summary.updatedCount} updated, ${summary.skippedCount} skipped`,
+      data: summary,
+    });
+  } catch (error) {
+    if (error.status === 400) {
+      return sendError(res, 400, error.message);
+    }
+    if (handleDbError(error, res)) return;
+    console.error("Catalog import failed:", error.message);
+    sendError(res, 500, "Failed to import catalog");
   }
 });
 
