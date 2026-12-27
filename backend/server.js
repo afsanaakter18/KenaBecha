@@ -4,6 +4,7 @@ import pool from "./config/db.js";
 import productRoutes from "./routes/productRoutes.js";
 import categoryRoutes from "./routes/categoryRoutes.js";
 import inventoryRoutes from "./routes/inventoryRoutes.js";
+import salesRoutes from "./routes/salesRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -43,10 +44,11 @@ app.get("/api/db-test", async (req, res) => {
   }
 });
 
-// Product, category & inventory routes
+// Product, category, inventory & sales routes
 app.use("/api/products", productRoutes);
 app.use("/api/categories", categoryRoutes);
 app.use("/api/inventory", inventoryRoutes);
+app.use("/api/sales", salesRoutes);
 
 // Handle invalid JSON request bodies consistently
 app.use((err, req, res, next) => {

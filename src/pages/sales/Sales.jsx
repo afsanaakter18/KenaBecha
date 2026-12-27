@@ -20,16 +20,112 @@ import {
   FileText,
   X,
   Package,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { PageHeader, StatusBadge, Modal } from '../../components/common';
 import { StatCard } from '../../components/dashboard';
-import { INITIAL_SALES_TRANSACTIONS } from './mockSales';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const SALES_API_URL = `${API_BASE_URL}/api/sales`;
 
 const PAYMENT_METHODS = ['All', 'Cash', 'bKash', 'Nagad', 'Card', 'Baki'];
 const TRANSACTION_STATUSES = ['All', 'Paid', 'Partial', 'Pending', 'Cancelled'];
 const MAX_SUGGESTIONS = 8;
 
+const PAYMENT_LABEL_MAP = {
+  cash: 'Cash',
+  bkash: 'bKash',
+  nagad: 'Nagad',
+  card: 'Card',
+  baki: 'Baki',
+};
+
+const STATUS_LABEL_MAP = {
+  paid: 'Paid',
+  partial: 'Partial',
+  pending: 'Pending',
+  cancelled: 'Cancelled',
+};
+
 const formatBDT = (amount) => `৳${Number(amount || 0).toLocaleString()}`;
+
+/**
+ * Map a sale record returned by GET /api/sales (MySQL) into the UI transaction format.
+ */
+function mapBackendSale(row) {
+  const saleDate = row.sale_date ? new Date(row.sale_date) : null;
+  const isValidDate = saleDate && !Number.isNaN(saleDate.getTime());
+
+  const dateISO = isValidDate
+    ? `${saleDate.getFullYear()}-${String(saleDate.getMonth() + 1).padStart(2, '0')}-${String(saleDate.getDate()).padStart(2, '0')}`
+    : '';
+  const dateDisplay = isValidDate
+    ? new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }).format(saleDate)
+    : '—';
+  const timeDisplay = isValidDate
+    ? new Intl.DateTimeFormat('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(saleDate)
+    : '—';
+
+  const items = Array.isArray(row.items)
+    ? row.items.map((item) => ({
+        id: item.id,
+        productId: item.product_id,
+        sku: item.product_sku || '',
+        name: item.product_name || 'Product',
+        qty: Number(item.quantity ?? 0),
+        unitPrice: Number(item.unit_price ?? 0),
+        lineTotal: Number(item.line_total ?? 0),
+      }))
+    : [];
+
+  const subtotal = Number(row.subtotal ?? 0);
+  const discountAmount = Number(row.discount ?? 0);
+  const discountPercent =
+    subtotal > 0 && discountAmount > 0
+      ? Math.round((discountAmount / subtotal) * 100)
+      : 0;
+
+  const methodKey = String(row.payment_method || 'cash').toLowerCase();
+  const statusKey = String(row.status || 'paid').toLowerCase();
+
+  return {
+    id: row.id,
+    transactionId: `TXN-${row.id}`,
+    invoiceId: row.invoice_number || `INV-${row.id}`,
+    dateISO,
+    dateDisplay,
+    timeDisplay,
+    fullDateTime: isValidDate ? `${dateDisplay}, ${timeDisplay}` : '—',
+    cashier: row.user_name || 'POS Counter #01',
+    outlet: 'Mirpur-10 Main Outlet, Dhaka',
+    customer: {
+      name: row.customer_name || 'Walk-in Customer',
+      phone: row.customer_phone || 'N/A',
+      address: row.customer_address || 'Walk-in / Counter Sale',
+    },
+    items,
+    totalItemsCount: items.reduce((sum, item) => sum + item.qty, 0),
+    subtotal,
+    discountPercent,
+    discountAmount,
+    taxAmount: Number(row.tax ?? 0),
+    totalPayable: Number(row.total_amount ?? 0),
+    paymentMethod: PAYMENT_LABEL_MAP[methodKey] || 'Cash',
+    status: STATUS_LABEL_MAP[statusKey] || 'Paid',
+    amountPaid: Number(row.amount_paid ?? 0),
+    dueAmount: Number(row.due_amount ?? 0),
+  };
+}
 
 /**
  * Case-insensitive, partial-match search across invoice ID, transaction ID,
@@ -125,7 +221,10 @@ function PaymentMethodBadge({ method }) {
  * KenaBecha Sales History & Transaction Management Module
  */
 export default function Sales() {
-  const [transactions] = useState(INITIAL_SALES_TRANSACTIONS);
+  const [transactions, setTransactions] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [reloadCount, setReloadCount] = useState(0);
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('');
@@ -142,6 +241,54 @@ export default function Sales() {
   // Modal states (only one modal open at a time for clean printing)
   const [detailsTransaction, setDetailsTransaction] = useState(null);
   const [reprintTransaction, setReprintTransaction] = useState(null);
+
+  const handleRetryFetch = () => {
+    setIsLoading(true);
+    setError(null);
+    setReloadCount((count) => count + 1);
+  };
+
+  // Fetch real sales from MySQL backend
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadSales() {
+      try {
+        const response = await fetch(SALES_API_URL, {
+          signal: controller.signal,
+        });
+        let result = null;
+        try {
+          result = await response.json();
+        } catch {
+          // Non-JSON response handled below
+        }
+
+        if (!response.ok || !result?.success) {
+          throw new Error(
+            result?.message || `Failed to load sales history (HTTP ${response.status})`
+          );
+        }
+
+        const rows = Array.isArray(result.data) ? result.data : [];
+        setTransactions(rows.map(mapBackendSale));
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setError(
+          err.message === 'Failed to fetch'
+            ? `Could not reach the backend server. Please make sure the server is running on ${API_BASE_URL} and try again.`
+            : err.message || 'Unable to load sales history right now. Please try again.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadSales();
+    return () => controller.abort();
+  }, [reloadCount]);
 
   // Close autocomplete dropdown when clicking outside
   useEffect(() => {
@@ -298,7 +445,7 @@ export default function Sales() {
         <PageHeader
           title="Sales History"
           subtitle="Monitor retail transactions, review payment breakdowns, and reprint customer invoices."
-          badge="Demo Data"
+          badge="Live Sales"
           breadcrumbs={[{ label: 'Sales History' }]}
         >
           <Link
@@ -314,19 +461,23 @@ export default function Sales() {
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <StatCard
             title="Total Sales"
-            value={formatBDT(metrics.totalSales)}
+            value={isLoading ? '—' : formatBDT(metrics.totalSales)}
             icon={Receipt}
             colorScheme="blue"
-            trend={{ value: '+14.2%', isPositive: true, label: 'active invoices' }}
+            trend={{
+              value: isLoading ? 'Loading...' : `${metrics.paidCount} paid`,
+              isPositive: true,
+              label: 'active invoices',
+            }}
             badge="Excl. Cancelled"
           />
           <StatCard
             title="Total Transactions"
-            value={metrics.totalTransactions}
+            value={isLoading ? '—' : metrics.totalTransactions}
             icon={ShoppingBag}
             colorScheme="indigo"
             trend={{
-              value: `${metrics.paidCount} Paid`,
+              value: isLoading ? 'Loading...' : `${metrics.paidCount} Paid`,
               isPositive: true,
               label: `of ${metrics.totalTransactions} orders`,
             }}
@@ -334,11 +485,11 @@ export default function Sales() {
           />
           <StatCard
             title="Cash Sales"
-            value={formatBDT(metrics.cashSales)}
+            value={isLoading ? '—' : formatBDT(metrics.cashSales)}
             icon={Banknote}
             colorScheme="emerald"
             trend={{
-              value: `${metrics.cashCount} bills`,
+              value: isLoading ? 'Loading...' : `${metrics.cashCount} bills`,
               isPositive: true,
               label: 'counter cash',
             }}
@@ -346,11 +497,11 @@ export default function Sales() {
           />
           <StatCard
             title="Baki / Credit Sales"
-            value={formatBDT(metrics.bakiSales)}
+            value={isLoading ? '—' : formatBDT(metrics.bakiSales)}
             icon={Wallet}
             colorScheme="amber"
             trend={{
-              value: formatBDT(metrics.bakiDueTotal),
+              value: isLoading ? 'Loading...' : formatBDT(metrics.bakiDueTotal),
               isPositive: false,
               label: 'due outstanding',
             }}
@@ -563,18 +714,69 @@ export default function Sales() {
           {/* Filter Results Summary */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-500">
             <span>
-              Showing <strong className="text-slate-800">{filteredTransactions.length}</strong> of{' '}
-              <strong className="text-slate-800">{transactions.length}</strong> demo transactions
+              {isLoading ? (
+                'Loading sales history...'
+              ) : error ? (
+                'Unable to load sales history'
+              ) : (
+                <>
+                  Showing <strong className="text-slate-800">{filteredTransactions.length}</strong> of{' '}
+                  <strong className="text-slate-800">{transactions.length}</strong> transactions
+                </>
+              )}
             </span>
             <span className="text-[11px] text-slate-400">
-              Frontend demo data — transactions are stored in local React state only.
+              Live data synced with MySQL backend
             </span>
           </div>
         </div>
 
         {/* 4. Transactions Table (Desktop/Tablet) & Card List (Mobile) */}
         <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs overflow-hidden">
-          {filteredTransactions.length === 0 ? (
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-14 px-4 text-center space-y-2">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Loading sales history...</h3>
+              <p className="text-xs text-slate-500">
+                Fetching recorded POS transactions from the database.
+              </p>
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center py-14 px-4 text-center space-y-2 max-w-md mx-auto">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                <AlertCircle className="h-6 w-6" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Unable to load sales history</h3>
+              <p className="text-xs text-slate-500">{error}</p>
+              <button
+                type="button"
+                onClick={handleRetryFetch}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Try Again</span>
+              </button>
+            </div>
+          ) : transactions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 px-4 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 mb-3">
+                <Receipt className="h-6 w-6" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">No sales recorded yet</h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                Completed POS checkouts will appear here automatically.
+              </p>
+              <Link
+                to="/pos"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
+              >
+                <ShoppingCart className="h-3.5 w-3.5" />
+                <span>Open POS Terminal</span>
+              </Link>
+            </div>
+          ) : filteredTransactions.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-14 px-4 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 mb-3">
                 <FileText className="h-6 w-6" />

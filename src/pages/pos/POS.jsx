@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Barcode,
@@ -13,9 +13,37 @@ import {
   CheckCircle2,
   RotateCcw,
   User,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+  Package,
+  X,
 } from 'lucide-react';
 import { PageHeader, Modal } from '../../components/common';
-import { INITIAL_PRODUCTS } from '../products/mockProducts';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const PRODUCTS_API_URL = `${API_BASE_URL}/api/products`;
+const SALES_API_URL = `${API_BASE_URL}/api/sales`;
+
+/**
+ * Map a product record returned by GET /api/products (MySQL)
+ * into the camelCase format expected by the POS component.
+ */
+function mapBackendProduct(item) {
+  return {
+    id: item.id,
+    categoryId: item.category_id ?? null,
+    name: item.name ?? '',
+    sku: item.sku ?? '',
+    barcode: item.barcode ?? '',
+    category: item.category_name || 'Uncategorized',
+    sellingPrice: Number(item.selling_price ?? 0),
+    costPrice: Number(item.cost_price ?? 0),
+    stock: Number(item.stock_quantity ?? 0),
+    minStock: Number(item.min_stock_level ?? 0),
+    unit: item.unit || 'pcs',
+  };
+}
 
 /**
  * Demo Registered Customers for POS
@@ -31,7 +59,10 @@ const POS_CUSTOMERS = [
  * Enterprise Retail POS (Point of Sale) Component
  */
 export default function POS() {
-  const [products, setProducts] = useState(INITIAL_PRODUCTS);
+  const [products, setProducts] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [reloadCount, setReloadCount] = useState(0);
   const [cart, setCart] = useState([]);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -42,21 +73,81 @@ export default function POS() {
   const [paymentMethod, setPaymentMethod] = useState('cash'); // 'cash' | 'bkash' | 'nagad' | 'card' | 'baki'
   const [tenderedAmount, setTenderedAmount] = useState('');
 
-  // Receipt Modal state
+  // Receipt & Checkout submission state
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [completedOrder, setCompletedOrder] = useState(null);
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [checkoutError, setCheckoutError] = useState(null);
+  const checkoutKeyRef = useRef(null);
+
+  // Reset idempotency key whenever cart contents or checkout terms change
+  useEffect(() => {
+    checkoutKeyRef.current = null;
+  }, [cart, discountPercent, paymentMethod, selectedCustomerId, tenderedAmount]);
+
+  const handleRetryFetch = () => {
+    setIsLoading(true);
+    setError(null);
+    setReloadCount((count) => count + 1);
+  };
+
+  // Fetch active products from MySQL backend
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadProducts() {
+      try {
+        const response = await fetch(PRODUCTS_API_URL, {
+          signal: controller.signal,
+        });
+        let result = null;
+        try {
+          result = await response.json();
+        } catch {
+          // Non-JSON response handled below
+        }
+
+        if (!response.ok || !result?.success) {
+          throw new Error(
+            result?.message || `Failed to load products (HTTP ${response.status})`
+          );
+        }
+
+        const rows = Array.isArray(result.data) ? result.data : [];
+        setProducts(rows.map(mapBackendProduct));
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setError(
+          err.message === 'Failed to fetch'
+            ? `Could not reach the backend server. Please make sure the server is running on ${API_BASE_URL} and try again.`
+            : err.message || 'Unable to load products right now. Please try again.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadProducts();
+    return () => controller.abort();
+  }, [reloadCount]);
 
   // Categories
   const categories = useMemo(() => {
     return ['all', ...new Set(products.map((p) => p.category))];
   }, [products]);
 
-  // Catalog filtered items
+  // Catalog filtered items (search by name, SKU, ID, and barcode)
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
-        !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        String(p.id) === q ||
+        (p.barcode && p.barcode.toLowerCase().includes(q));
       const matchesCategory =
         selectedCategory === 'all' || p.category === selectedCategory;
       return matchesSearch && matchesCategory;
@@ -65,6 +156,7 @@ export default function POS() {
 
   // Add to cart handler
   const handleAddToCart = (product) => {
+    setCheckoutError(null);
     const existing = cart.find((item) => item.id === product.id);
     const inCartQty = existing ? existing.qty : 0;
     const available = product.stock - inCartQty;
@@ -87,6 +179,7 @@ export default function POS() {
 
   // Quantity adjustments
   const handleUpdateQty = (productId, delta) => {
+    setCheckoutError(null);
     const item = cart.find((i) => i.id === productId);
     if (!item) return;
 
@@ -110,26 +203,31 @@ export default function POS() {
   };
 
   const handleRemoveItem = (productId) => {
+    setCheckoutError(null);
     setCart(cart.filter((item) => item.id !== productId));
   };
 
   const handleClearCart = () => {
     if (cart.length === 0) return;
     if (window.confirm('Clear all items from the current register ticket?')) {
+      setCheckoutError(null);
       setCart([]);
       setTenderedAmount('');
     }
   };
 
-  // Barcode scanning simulation
+  // Barcode / SKU / ID quick lookup
   const handleBarcodeSubmit = (e) => {
     e.preventDefault();
-    if (!barcodeInput.trim()) return;
+    const rawCode = barcodeInput.trim();
+    if (!rawCode) return;
+    const code = rawCode.toLowerCase();
 
     const matched = products.find(
       (p) =>
-        p.sku.toLowerCase() === barcodeInput.toLowerCase().trim() ||
-        p.id.toString() === barcodeInput.trim()
+        (p.barcode && p.barcode.toLowerCase() === code) ||
+        p.sku.toLowerCase() === code ||
+        String(p.id) === rawCode
     );
 
     if (matched) {
@@ -171,51 +269,142 @@ export default function POS() {
       ? Number(tenderedAmount) - totalPayable
       : 0;
 
-  // Checkout process
-  const handleCheckout = () => {
+  // Checkout process (transactional MySQL POST /api/sales)
+  const handleCheckout = async () => {
+    if (isCheckingOut) return;
     if (cart.length === 0) {
-      alert('Cart is empty. Please add products to complete checkout.');
+      setCheckoutError('Cart is empty. Please add products to complete checkout.');
       return;
     }
 
-    const orderRecord = {
-      orderId: `KB-${Math.floor(100000 + Math.random() * 900000)}`,
-      date: new Date().toLocaleDateString('en-US', {
+    setCheckoutError(null);
+
+    if (paymentMethod === 'cash' && String(tenderedAmount).trim() !== '') {
+      const cashGiven = Number(tenderedAmount);
+      if (!Number.isFinite(cashGiven) || cashGiven < totalPayable) {
+        setCheckoutError(
+          `Tendered cash (৳${Number.isFinite(cashGiven) ? cashGiven : 0}) cannot be less than total payable (৳${totalPayable.toLocaleString()}).`
+        );
+        return;
+      }
+    }
+
+    if (!checkoutKeyRef.current) {
+      checkoutKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    const numericCustomerId =
+      typeof selectedCustomerId === 'number' || /^\d+$/.test(String(selectedCustomerId))
+        ? Number(selectedCustomerId)
+        : null;
+
+    const resolvedTendered =
+      paymentMethod === 'baki'
+        ? 0
+        : paymentMethod === 'cash' && String(tenderedAmount).trim() !== ''
+        ? Number(tenderedAmount)
+        : totalPayable;
+
+    const payload = {
+      items: cart.map((item) => ({
+        product_id: item.id,
+        quantity: item.qty,
+        unit_price: item.sellingPrice,
+      })),
+      discount_percent: discountPercent,
+      payment_method: paymentMethod,
+      tendered_amount: resolvedTendered,
+      customer_id: numericCustomerId,
+      customer_name: currentCustomer.name,
+      idempotency_key: checkoutKeyRef.current,
+    };
+
+    setIsCheckingOut(true);
+    try {
+      const response = await fetch(SALES_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        // Non-JSON response handled below
+      }
+
+      if (!response.ok || !result?.success || !result?.data) {
+        const detailMsg = Array.isArray(result?.errors) && result.errors.length > 0
+          ? `${result.message || 'Checkout validation failed'}: ${result.errors.join(', ')}`
+          : result?.message || `Checkout failed (HTTP ${response.status})`;
+        setCheckoutError(detailMsg);
+        return;
+      }
+
+      const sale = result.data;
+      const updatedStockMap = new Map(
+        (sale.updated_stocks || []).map((row) => [row.product_id, Number(row.stock_quantity)])
+      );
+
+      // Sync remaining stock in React state from authoritative MySQL result
+      setProducts((prevProducts) =>
+        prevProducts.map((p) =>
+          updatedStockMap.has(p.id)
+            ? { ...p, stock: updatedStockMap.get(p.id) }
+            : p
+        )
+      );
+
+      const formattedDate = new Date(sale.sale_date || Date.now()).toLocaleDateString('en-US', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      }),
-      customer: currentCustomer,
-      items: [...cart],
-      subtotal,
-      discountAmount,
-      taxAmount,
-      totalPayable,
-      paymentMethod,
-      tenderedAmount: Number(tenderedAmount) || totalPayable,
-      changeDue,
-    };
+      });
 
-    // Permanently deduct stock only after a successful checkout
-    setProducts((prevProducts) =>
-      prevProducts.map((p) => {
-        const cartItem = cart.find((item) => item.id === p.id);
-        if (cartItem) {
-          return {
-            ...p,
-            stock: Math.max(0, p.stock - cartItem.qty),
-          };
-        }
-        return p;
-      })
-    );
+      const orderRecord = {
+        saleId: sale.sale_id,
+        orderId: sale.invoice_number,
+        date: formattedDate,
+        customer: { name: sale.customer_name || currentCustomer.name },
+        items: (sale.items || []).map((line) => ({
+          id: line.product_id,
+          name: line.name,
+          qty: Number(line.quantity),
+          sellingPrice: Number(line.unit_price),
+        })),
+        subtotal: Number(sale.subtotal),
+        discountAmount: Number(sale.discount),
+        taxAmount: Number(sale.tax),
+        totalPayable: Number(sale.total_amount),
+        paymentMethod: sale.payment_method,
+        tenderedAmount: Number(sale.tendered_amount),
+        changeDue: Number(sale.change_due),
+        amountPaid: Number(sale.amount_paid),
+        dueAmount: Number(sale.due_amount),
+      };
 
-    setCompletedOrder(orderRecord);
-    setReceiptModalOpen(true);
-    setCart([]);
-    setTenderedAmount('');
+      checkoutKeyRef.current = null;
+      setCompletedOrder(orderRecord);
+      setReceiptModalOpen(true);
+      setCart([]);
+      setTenderedAmount('');
+      setDiscountPercent(0);
+      setCheckoutError(null);
+    } catch (err) {
+      setCheckoutError(
+        err.message === 'Failed to fetch'
+          ? `Could not reach the backend server at ${API_BASE_URL}. Your cart has been preserved.`
+          : err.message || 'Unable to complete checkout right now. Your cart has been preserved.'
+      );
+    } finally {
+      setIsCheckingOut(false);
+    }
   };
 
   return (
@@ -251,7 +440,7 @@ export default function POS() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search products by name or SKU..."
+                  placeholder="Search products by name, SKU, ID, or barcode..."
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-3 py-2 text-xs text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
               </div>
@@ -295,57 +484,119 @@ export default function POS() {
           </div>
 
           {/* Product Cards Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
-            {filteredProducts.map((product) => {
-              const inCartQty = cart.find((item) => item.id === product.id)?.qty || 0;
-              const availableStock = Math.max(0, product.stock - inCartQty);
-              const isOutOfStock = availableStock === 0;
-
-              return (
+          {isLoading ? (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-12 text-center shadow-xs">
+              <div className="flex flex-col items-center justify-center space-y-2">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600">
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                </div>
+                <p className="text-sm font-semibold text-slate-800">
+                  Loading products...
+                </p>
+                <p className="text-xs text-slate-500">
+                  Fetching active inventory items from the database.
+                </p>
+              </div>
+            </div>
+          ) : error ? (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-12 text-center shadow-xs">
+              <div className="flex flex-col items-center justify-center space-y-2 max-w-md mx-auto">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                  <AlertCircle className="h-6 w-6" />
+                </div>
+                <p className="text-sm font-semibold text-slate-800">
+                  Unable to load products
+                </p>
+                <p className="text-xs text-slate-500">{error}</p>
                 <button
-                  key={product.id}
                   type="button"
-                  disabled={isOutOfStock}
-                  onClick={() => handleAddToCart(product)}
-                  className={`group flex flex-col justify-between rounded-2xl border p-3.5 text-left transition-all duration-150 cursor-pointer ${
-                    isOutOfStock
-                      ? 'border-slate-200 bg-slate-50/60 opacity-60 cursor-not-allowed'
-                      : 'border-slate-200/80 bg-white hover:border-blue-400 hover:shadow-xs'
-                  }`}
+                  onClick={handleRetryFetch}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
                 >
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                      <span className="font-mono text-slate-500">{product.sku}</span>
-                      <span
-                        className={`font-semibold ${
-                          isOutOfStock
-                            ? 'text-rose-600'
-                            : availableStock <= product.minStock
-                            ? 'text-amber-600'
-                            : 'text-emerald-600'
-                        }`}
-                      >
-                        {isOutOfStock ? '0 Stock' : `${availableStock} left`}
-                      </span>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Try Again</span>
+                </button>
+              </div>
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-12 text-center shadow-xs">
+              <div className="flex flex-col items-center justify-center space-y-2">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                  <Package className="h-6 w-6" />
+                </div>
+                <p className="text-sm font-semibold text-slate-800">
+                  {products.length === 0
+                    ? 'No active products available'
+                    : 'No products match your search'}
+                </p>
+                {(searchQuery.trim() !== '' || selectedCategory !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedCategory('all');
+                    }}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Filters</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+              {filteredProducts.map((product) => {
+                const inCartQty = cart.find((item) => item.id === product.id)?.qty || 0;
+                const availableStock = Math.max(0, product.stock - inCartQty);
+                const isOutOfStock = availableStock === 0;
+
+                return (
+                  <button
+                    key={product.id}
+                    type="button"
+                    disabled={isOutOfStock}
+                    onClick={() => handleAddToCart(product)}
+                    className={`group flex flex-col justify-between rounded-2xl border p-3.5 text-left transition-all duration-150 cursor-pointer ${
+                      isOutOfStock
+                        ? 'border-slate-200 bg-slate-50/60 opacity-60 cursor-not-allowed'
+                        : 'border-slate-200/80 bg-white hover:border-blue-400 hover:shadow-xs'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                        <span className="font-mono text-slate-500">{product.sku}</span>
+                        <span
+                          className={`font-semibold ${
+                            isOutOfStock
+                              ? 'text-rose-600'
+                              : availableStock <= product.minStock
+                              ? 'text-amber-600'
+                              : 'text-emerald-600'
+                          }`}
+                        >
+                          {isOutOfStock ? '0 Stock' : `${availableStock} left`}
+                        </span>
+                      </div>
+
+                      <h3 className="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-blue-600 transition-colors line-clamp-2">
+                        {product.name}
+                      </h3>
                     </div>
 
-                    <h3 className="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-blue-600 transition-colors line-clamp-2">
-                      {product.name}
-                    </h3>
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
-                    <span className="text-sm sm:text-base font-bold text-slate-900 font-mono">
-                      ৳{product.sellingPrice.toLocaleString()}
-                    </span>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
-                      <Plus className="h-4 w-4" />
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
+                      <span className="text-sm sm:text-base font-bold text-slate-900 font-mono">
+                        ৳{product.sellingPrice.toLocaleString()}
+                      </span>
+                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                        <Plus className="h-4 w-4" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Right Column: Register & Cart (5 cols on desktop) */}
@@ -552,15 +803,41 @@ export default function POS() {
                 </div>
               )}
 
+              {/* Checkout Error Banner (preserves cart on failure) */}
+              {checkoutError && (
+                <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                    <p className="leading-relaxed">{checkoutError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCheckoutError(null)}
+                    className="rounded p-0.5 text-rose-500 hover:bg-rose-100 cursor-pointer"
+                    aria-label="Dismiss checkout error"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Checkout Button */}
               <button
                 type="button"
-                disabled={cart.length === 0}
+                disabled={cart.length === 0 || isCheckingOut}
                 onClick={handleCheckout}
                 className="w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow-md hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer flex items-center justify-center gap-2"
               >
-                <CheckCircle2 className="h-4 w-4" />
-                <span>Complete Checkout (৳{totalPayable.toLocaleString()})</span>
+                {isCheckingOut ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" />
+                )}
+                <span>
+                  {isCheckingOut
+                    ? 'Processing Sale...'
+                    : `Complete Checkout (৳${totalPayable.toLocaleString()})`}
+                </span>
               </button>
             </div>
           </div>
