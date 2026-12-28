@@ -1,3 +1,4 @@
+import { apiFetch } from '../../services/apiClient';
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -26,9 +27,11 @@ import {
 } from 'lucide-react';
 import { PageHeader, StatusBadge, Modal } from '../../components/common';
 import { StatCard } from '../../components/dashboard';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const SALES_API_URL = `${API_BASE_URL}/api/sales`;
+const RETURNS_API_URL = `${API_BASE_URL}/api/returns`;
 
 const PAYMENT_METHODS = ['All', 'Cash', 'bKash', 'Nagad', 'Card', 'Baki'];
 const TRANSACTION_STATUSES = ['All', 'Paid', 'Partial', 'Pending', 'Cancelled'];
@@ -124,6 +127,16 @@ function mapBackendSale(row) {
     status: STATUS_LABEL_MAP[statusKey] || 'Paid',
     amountPaid: Number(row.amount_paid ?? 0),
     dueAmount: Number(row.due_amount ?? 0),
+    payments: Array.isArray(row.payments)
+      ? row.payments.map((p) => ({
+          id: p.id,
+          amount: Number(p.amount ?? 0),
+          paymentMethod: String(p.payment_method || '').toLowerCase(),
+          paymentType: String(p.payment_type || 'customer_payment'),
+          referenceNumber: p.reference_number || null,
+          paymentDate: p.payment_date || p.created_at || null,
+        }))
+      : [],
   };
 }
 
@@ -221,6 +234,7 @@ function PaymentMethodBadge({ method }) {
  * KenaBecha Sales History & Transaction Management Module
  */
 export default function Sales() {
+  const { t } = useLanguage();
   const [transactions, setTransactions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -242,6 +256,24 @@ export default function Sales() {
   const [detailsTransaction, setDetailsTransaction] = useState(null);
   const [reprintTransaction, setReprintTransaction] = useState(null);
 
+  // Collect Payment (Baki / Due) modal state
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentMethodInput, setPaymentMethodInput] = useState('cash');
+  const [paymentReference, setPaymentReference] = useState('');
+  const [paymentError, setPaymentError] = useState(null);
+  const [paymentSuccess, setPaymentSuccess] = useState(null);
+  const [isCollectingPayment, setIsCollectingPayment] = useState(false);
+
+  // Sales Return & Refund state
+  const [invoiceReturns, setInvoiceReturns] = useState([]);
+  const [returnModalOpen, setReturnModalOpen] = useState(false);
+  const [returnItems, setReturnItems] = useState([]);
+  const [returnMethod, setReturnMethod] = useState('cash');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnError, setReturnError] = useState(null);
+  const [isReturning, setIsReturning] = useState(false);
+
   const handleRetryFetch = () => {
     setIsLoading(true);
     setError(null);
@@ -254,8 +286,9 @@ export default function Sales() {
 
     async function loadSales() {
       try {
-        const response = await fetch(SALES_API_URL, {
+        const response = await apiFetch(SALES_API_URL, {
           signal: controller.signal,
+          cache: 'no-store',
         });
         let result = null;
         try {
@@ -310,28 +343,37 @@ export default function Sales() {
     };
   }, []);
 
-  // Summary metrics computed from active transactions
+  // Summary metrics computed from active transactions & actual payment records
   const metrics = useMemo(() => {
     const activeSales = transactions.filter((t) => t.status !== 'Cancelled');
     const totalSales = activeSales.reduce((sum, t) => sum + t.totalPayable, 0);
     const totalTransactions = transactions.length;
     const paidCount = transactions.filter((t) => t.status === 'Paid').length;
 
-    const cashTxns = activeSales.filter((t) => t.paymentMethod === 'Cash');
-    const cashSales = cashTxns.reduce((sum, t) => sum + t.totalPayable, 0);
+    let cashSales = 0;
+    let cashCount = 0;
+    for (const t of activeSales) {
+      const cashPayments = (t.payments || []).filter((p) => p.paymentMethod === 'cash');
+      if (cashPayments.length > 0) {
+        cashSales += cashPayments.reduce((sum, p) => sum + p.amount, 0);
+        cashCount += cashPayments.length;
+      } else if ((!t.payments || t.payments.length === 0) && t.paymentMethod === 'Cash') {
+        cashSales += t.amountPaid;
+        if (t.amountPaid > 0) cashCount += 1;
+      }
+    }
 
-    const bakiTxns = activeSales.filter((t) => t.paymentMethod === 'Baki');
-    const bakiSales = bakiTxns.reduce((sum, t) => sum + t.totalPayable, 0);
-    const bakiDueTotal = bakiTxns.reduce((sum, t) => sum + t.dueAmount, 0);
+    const dueTxns = activeSales.filter((t) => t.dueAmount > 0);
+    const bakiDueTotal = dueTxns.reduce((sum, t) => sum + t.dueAmount, 0);
 
     return {
       totalSales,
       totalTransactions,
       paidCount,
       cashSales,
-      cashCount: cashTxns.length,
-      bakiSales,
-      bakiCount: bakiTxns.length,
+      cashCount,
+      bakiSales: bakiDueTotal,
+      bakiCount: dueTxns.length,
       bakiDueTotal,
     };
   }, [transactions]);
@@ -378,7 +420,185 @@ export default function Sales() {
 
   const handleOpenDetails = (txn) => {
     setReprintTransaction(null);
+    setPaymentSuccess(null);
     setDetailsTransaction(txn);
+    apiFetch(`${RETURNS_API_URL}?sale_id=${txn.id}`, { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((json) => {
+        setInvoiceReturns(json?.success && Array.isArray(json.data) ? json.data : []);
+      })
+      .catch(() => setInvoiceReturns([]));
+  };
+
+  const handleOpenReturnModal = () => {
+    if (!detailsTransaction) return;
+    const prevMap = new Map();
+    for (const ret of invoiceReturns) {
+      for (const item of ret.items || []) {
+        prevMap.set(item.sale_item_id, (prevMap.get(item.sale_item_id) || 0) + Number(item.quantity));
+      }
+    }
+    setReturnItems(
+      detailsTransaction.items.map((it) => {
+        const returned = prevMap.get(it.id) || 0;
+        return {
+          sale_item_id: it.id,
+          name: it.name,
+          soldQty: it.qty,
+          maxReturnable: Math.max(0, it.qty - returned),
+          unitPrice: it.unitPrice,
+          quantity: 0,
+          item_condition: 'good',
+        };
+      })
+    );
+    setReturnMethod(detailsTransaction.dueAmount > 0 ? 'due_adjustment' : 'cash');
+    setReturnReason('');
+    setReturnError(null);
+    setReturnModalOpen(true);
+  };
+
+  const handleSubmitReturn = async (e) => {
+    e.preventDefault();
+    if (!detailsTransaction || isReturning) return;
+    setReturnError(null);
+
+    const selected = returnItems
+      .filter((r) => Number(r.quantity) > 0)
+      .map((r) => ({
+        sale_item_id: r.sale_item_id,
+        quantity: Number(r.quantity),
+        item_condition: r.item_condition,
+      }));
+    if (selected.length === 0) {
+      setReturnError('Enter a return quantity greater than 0 for at least one product.');
+      return;
+    }
+
+    setIsReturning(true);
+    try {
+      const response = await apiFetch(RETURNS_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sale_id: detailsTransaction.id,
+          refund_method: returnMethod,
+          reason: returnReason.trim() || null,
+          items: selected,
+          idempotency_key: `ret-${detailsTransaction.id}-${Date.now()}`,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success) {
+        setReturnError(result?.message || `Failed to process return (HTTP ${response.status})`);
+        return;
+      }
+
+      setInvoiceReturns((prev) => [result.data, ...prev]);
+      setPaymentSuccess(result.message || 'Return processed successfully.');
+      setReturnModalOpen(false);
+      setReloadCount((c) => c + 1);
+    } catch (err) {
+      setReturnError(err.message || 'Unable to process return right now.');
+    } finally {
+      setIsReturning(false);
+    }
+  };
+
+  const handleOpenCollectPayment = () => {
+    if (!detailsTransaction || detailsTransaction.dueAmount <= 0) return;
+    setPaymentAmount(String(detailsTransaction.dueAmount));
+    setPaymentMethodInput('cash');
+    setPaymentReference('');
+    setPaymentError(null);
+    setPaymentSuccess(null);
+    setPaymentModalOpen(true);
+  };
+
+  const handleCloseCollectPayment = () => {
+    if (isCollectingPayment) return;
+    setPaymentModalOpen(false);
+    setPaymentError(null);
+  };
+
+  const handleSubmitPayment = async (e) => {
+    e.preventDefault();
+    if (!detailsTransaction || isCollectingPayment) return;
+
+    setPaymentError(null);
+    const amountNum = Number(paymentAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setPaymentError('Please enter a valid payment amount greater than 0.');
+      return;
+    }
+    if (amountNum > detailsTransaction.dueAmount) {
+      setPaymentError(
+        `Payment amount cannot exceed remaining due (${formatBDT(detailsTransaction.dueAmount)}).`
+      );
+      return;
+    }
+
+    setIsCollectingPayment(true);
+    try {
+      const response = await apiFetch(`${SALES_API_URL}/${detailsTransaction.id}/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: amountNum,
+          payment_method: paymentMethodInput,
+          reference_number: paymentReference.trim() || null,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+
+      if (!response.ok || !result?.success) {
+        setPaymentError(
+          result?.errors?.length
+            ? `${result.message || 'Validation failed'}: ${result.errors.join(', ')}`
+            : result?.message || `Failed to record payment (HTTP ${response.status})`
+        );
+        return;
+      }
+
+      const updatedSale = result.data?.sale;
+      const recordedPayment = result.data?.payment;
+      const updatedStatusKey = String(updatedSale?.status || 'partial').toLowerCase();
+      const updatedTxn = {
+        ...detailsTransaction,
+        amountPaid: Number(updatedSale?.amount_paid ?? detailsTransaction.amountPaid + amountNum),
+        dueAmount: Number(updatedSale?.due_amount ?? Math.max(0, detailsTransaction.dueAmount - amountNum)),
+        status: STATUS_LABEL_MAP[updatedStatusKey] || detailsTransaction.status,
+        payments: recordedPayment
+          ? [
+              ...(detailsTransaction.payments || []),
+              {
+                id: recordedPayment.id,
+                amount: Number(recordedPayment.amount ?? amountNum),
+                paymentMethod: String(recordedPayment.payment_method || paymentMethodInput).toLowerCase(),
+                paymentType: String(recordedPayment.payment_type || 'customer_payment'),
+                referenceNumber: recordedPayment.reference_number || null,
+                paymentDate: recordedPayment.payment_date || new Date().toISOString(),
+              },
+            ]
+          : detailsTransaction.payments || [],
+      };
+
+      setDetailsTransaction(updatedTxn);
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === updatedTxn.id ? updatedTxn : t))
+      );
+      setPaymentModalOpen(false);
+      setPaymentSuccess(result.message || `Payment of ${formatBDT(amountNum)} recorded.`);
+      setReloadCount((count) => count + 1);
+    } catch (err) {
+      setPaymentError(
+        err.message === 'Failed to fetch'
+          ? `Could not reach the backend server at ${API_BASE_URL}.`
+          : err.message || 'Unable to record payment right now.'
+      );
+    } finally {
+      setIsCollectingPayment(false);
+    }
   };
 
   const handleOpenReprint = (txn) => {
@@ -443,17 +663,17 @@ export default function Sales() {
       <div className="no-print space-y-6">
         {/* 1. Page Header */}
         <PageHeader
-          title="Sales History"
-          subtitle="Monitor retail transactions, review payment breakdowns, and reprint customer invoices."
-          badge="Live Sales"
-          breadcrumbs={[{ label: 'Sales History' }]}
+          title={t('sales.title')}
+          subtitle={t('sales.subtitle')}
+          badge={t('common.liveData')}
+          breadcrumbs={[{ label: t('sales.title') }]}
         >
           <Link
             to="/pos"
             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm shadow-blue-600/20 hover:bg-blue-700 transition-colors"
           >
             <ShoppingCart className="h-4 w-4" />
-            <span>New POS Sale</span>
+            <span>{t('sales.newPosSale')}</span>
           </Link>
         </PageHeader>
 
@@ -626,6 +846,18 @@ export default function Sales() {
                                   </span>
                                   <span className="shrink-0 text-[10px] text-slate-400">
                                     {txn.paymentMethod} • {txn.dateDisplay}
+                                  </span>
+                                </div>
+
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                                  <span className="text-emerald-700">
+                                    Paid: {formatBDT(txn.amountPaid)}
+                                  </span>
+                                  <span className={txn.dueAmount > 0 ? 'font-semibold text-amber-700' : 'text-slate-400'}>
+                                    Due: {formatBDT(txn.dueAmount)}
+                                  </span>
+                                  <span className="text-slate-400 font-sans">
+                                    • {(txn.payments || []).length} {(txn.payments || []).length === 1 ? 'payment' : 'payments'}
                                   </span>
                                 </div>
 
@@ -991,6 +1223,26 @@ export default function Sales() {
               >
                 Close
               </button>
+              {detailsTransaction.status !== 'Cancelled' && (
+                <button
+                  type="button"
+                  onClick={handleOpenReturnModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Return / Refund</span>
+                </button>
+              )}
+              {detailsTransaction.dueAmount > 0 && detailsTransaction.status !== 'Cancelled' && (
+                <button
+                  type="button"
+                  onClick={handleOpenCollectPayment}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+                >
+                  <Wallet className="h-4 w-4" />
+                  <span>Collect Payment</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleOpenReprint(detailsTransaction)}
@@ -1003,6 +1255,19 @@ export default function Sales() {
           }
         >
           <div className="space-y-5 no-print">
+            {paymentSuccess && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 flex items-center justify-between gap-2">
+                <span>{paymentSuccess}</span>
+                <button
+                  type="button"
+                  onClick={() => setPaymentSuccess(null)}
+                  className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                  aria-label="Dismiss payment success"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {/* Invoice & Customer Info Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Invoice Info Card */}
@@ -1146,6 +1411,121 @@ export default function Sales() {
                 </div>
               </div>
             </div>
+
+            {/* Complete Payment History */}
+            <div className="rounded-xl border border-slate-200/80 bg-white overflow-hidden">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Payment History ({(detailsTransaction.payments || []).length})
+                </h4>
+                <StatusBadge status={detailsTransaction.status} />
+              </div>
+
+              {(detailsTransaction.payments || []).length === 0 ? (
+                <p className="px-4 py-4 text-xs text-slate-500 text-center">
+                  No payments recorded yet for this invoice.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {(detailsTransaction.payments || []).map((payment, idx) => {
+                    const pDate = payment.paymentDate ? new Date(payment.paymentDate) : null;
+                    const formattedPaymentDate =
+                      pDate && !Number.isNaN(pDate.getTime())
+                        ? new Intl.DateTimeFormat('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true,
+                          }).format(pDate)
+                        : '—';
+                    const methodLabel =
+                      PAYMENT_LABEL_MAP[payment.paymentMethod] ||
+                      String(payment.paymentMethod || '—').toUpperCase();
+                    const typeLabel = String(payment.paymentType || 'customer_payment')
+                      .replace(/_/g, ' ')
+                      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+                    return (
+                      <div
+                        key={payment.id ?? idx}
+                        className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <PaymentMethodBadge method={methodLabel} />
+                            <span className="font-semibold text-slate-800">{typeLabel}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            {formattedPaymentDate}
+                            {payment.referenceNumber ? ` • Ref: ${payment.referenceNumber}` : ''}
+                          </p>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-700 shrink-0">
+                          +{formatBDT(payment.amount)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Running Payment Summary */}
+              <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+                <div>
+                  <p className="text-slate-500">Original Total Bill</p>
+                  <p className="font-mono font-bold text-slate-900">
+                    {formatBDT(detailsTransaction.totalPayable)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Total Amount Paid</p>
+                  <p className="font-mono font-bold text-emerald-700">
+                    {formatBDT(detailsTransaction.amountPaid)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Remaining Due</p>
+                  <p
+                    className={`font-mono font-bold ${
+                      detailsTransaction.dueAmount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatBDT(detailsTransaction.dueAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Payment Status</p>
+                  <p className="font-bold text-slate-800">{detailsTransaction.status}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Return & Refund History */}
+            {invoiceReturns.length > 0 && (
+              <div className="rounded-xl border border-amber-200/80 bg-white overflow-hidden">
+                <div className="border-b border-amber-100 bg-amber-50/70 px-4 py-2 text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Returns & Refunds ({invoiceReturns.length})
+                </div>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {invoiceReturns.map((ret) => (
+                    <div key={ret.id} className="px-4 py-2.5 space-y-1">
+                      <div className="flex justify-between font-semibold">
+                        <span className="font-mono text-amber-700">{ret.return_number}</span>
+                        <span className="font-mono text-slate-900">
+                          Refund: {formatBDT(ret.refund_amount)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Method: {String(ret.refund_method || '').replace('_', ' ').toUpperCase()}
+                        {ret.reason ? ` • Reason: ${ret.reason}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </Modal>
       )}
@@ -1188,7 +1568,9 @@ export default function Sales() {
               <p className="text-[10px] text-slate-500">{reprintTransaction.outlet}</p>
               <p className="text-[10px] text-slate-500">BIN: 00234199-0102 • VAT Reg.</p>
               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600 mt-1">
-                *** Duplicate Receipt Copy ***
+                {reprintTransaction.paymentMethod === 'Baki'
+                  ? 'Baki / Credit Receipt'
+                  : '*** Duplicate Receipt Copy ***'}
               </p>
               <p className="text-[11px] text-slate-700 font-bold mt-1">
                 Invoice #{reprintTransaction.invoiceId}
@@ -1201,18 +1583,43 @@ export default function Sales() {
               {reprintTransaction.customer.phone !== 'N/A' && (
                 <p>Phone: {reprintTransaction.customer.phone}</p>
               )}
-              <p>Payment: {reprintTransaction.paymentMethod.toUpperCase()}</p>
-              <p>Status: {reprintTransaction.status.toUpperCase()}</p>
+              <p>
+                Payment:{' '}
+                {reprintTransaction.paymentMethod === 'Baki'
+                  ? 'BAKI / CREDIT'
+                  : reprintTransaction.paymentMethod.toUpperCase()}
+              </p>
+              {reprintTransaction.payments?.[0]?.paymentMethod &&
+                reprintTransaction.paymentMethod === 'Baki' && (
+                  <p>
+                    Initial Paid Via:{' '}
+                    {reprintTransaction.payments[0].paymentMethod.toUpperCase()}
+                  </p>
+                )}
+              <p className="font-bold text-slate-800">
+                Status:{' '}
+                {reprintTransaction.dueAmount <= 0
+                  ? 'PAID'
+                  : reprintTransaction.amountPaid > 0
+                  ? 'PARTIALLY PAID'
+                  : 'UNPAID'}
+              </p>
             </div>
 
             {/* Itemized Table */}
-            <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1">
+            <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1.5">
               {reprintTransaction.items.map((it) => (
                 <div key={it.id} className="flex justify-between text-[11px] gap-2">
-                  <span className="truncate max-w-[180px] receipt-item-name">
-                    {it.name} x {it.qty}
-                  </span>
-                  <span className="shrink-0 font-medium">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate receipt-item-name font-medium text-slate-800">
+                      {it.name}
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {it.sku ? `${it.sku} • ` : ''}
+                      {it.qty} × {formatBDT(it.unitPrice)}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-semibold text-slate-900">
                     {formatBDT(it.unitPrice * it.qty)}
                   </span>
                 </div>
@@ -1236,19 +1643,21 @@ export default function Sales() {
                 <span>{formatBDT(reprintTransaction.taxAmount)}</span>
               </div>
               <div className="flex justify-between text-sm font-bold text-slate-900 border-t border-slate-300 pt-1">
-                <span>NET TOTAL:</span>
+                <span>Total Bill:</span>
                 <span>{formatBDT(reprintTransaction.totalPayable)}</span>
               </div>
-              <div className="flex justify-between text-slate-600 pt-0.5">
-                <span>Amount Paid:</span>
+              <div className="flex justify-between text-slate-700 pt-0.5">
+                <span>Paid Amount:</span>
                 <span>{formatBDT(reprintTransaction.amountPaid)}</span>
               </div>
-              {reprintTransaction.dueAmount > 0 && (
-                <div className="flex justify-between font-bold text-amber-700">
-                  <span>Due Balance:</span>
-                  <span>{formatBDT(reprintTransaction.dueAmount)}</span>
-                </div>
-              )}
+              <div
+                className={`flex justify-between font-bold ${
+                  reprintTransaction.dueAmount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              >
+                <span>Remaining Due:</span>
+                <span>{formatBDT(reprintTransaction.dueAmount)}</span>
+              </div>
             </div>
 
             <div className="text-center text-[10px] text-slate-400 pt-2 border-t border-dashed border-slate-300">
@@ -1256,6 +1665,203 @@ export default function Sales() {
               <p>Software Powered by KenaBecha POS</p>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {/* 7. Collect Due Payment Modal */}
+      {paymentModalOpen && detailsTransaction && (
+        <Modal
+          isOpen={paymentModalOpen}
+          onClose={handleCloseCollectPayment}
+          title="Collect Due Payment"
+          subtitle={`Invoice ${detailsTransaction.invoiceId} • Remaining Due: ${formatBDT(detailsTransaction.dueAmount)}`}
+          size="sm"
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={handleCloseCollectPayment}
+                disabled={isCollectingPayment}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="collect-payment-form"
+                disabled={isCollectingPayment}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                {isCollectingPayment && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{isCollectingPayment ? 'Saving...' : 'Record Payment'}</span>
+              </button>
+            </>
+          }
+        >
+          <form id="collect-payment-form" onSubmit={handleSubmitPayment} className="space-y-4">
+            {paymentError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{paymentError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Payment Amount (৳)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                max={detailsTransaction.dueAmount}
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                required
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm font-mono text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Payment Method
+              </label>
+              <select
+                value={paymentMethodInput}
+                onChange={(e) => setPaymentMethodInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                <option value="cash">Cash</option>
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="card">Card</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Reference Number (Optional)
+              </label>
+              <input
+                type="text"
+                value={paymentReference}
+                onChange={(e) => setPaymentReference(e.target.value)}
+                maxLength={100}
+                placeholder="e.g. bKash TrxID or receipt ref"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* 8. Sales Return & Refund Modal */}
+      {returnModalOpen && detailsTransaction && (
+        <Modal
+          isOpen={returnModalOpen}
+          onClose={() => !isReturning && setReturnModalOpen(false)}
+          title="Process Sales Return"
+          subtitle={`Invoice ${detailsTransaction.invoiceId}`}
+          size="md"
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => setReturnModalOpen(false)}
+                disabled={isReturning}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="sales-return-form"
+                disabled={isReturning}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+              >
+                {isReturning && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{isReturning ? 'Processing...' : 'Confirm Return'}</span>
+              </button>
+            </>
+          }
+        >
+          <form id="sales-return-form" onSubmit={handleSubmitReturn} className="space-y-3 text-xs">
+            {returnError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                {returnError}
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {returnItems.map((row, idx) => (
+                <div key={row.sale_item_id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">{row.name}</p>
+                    <p className="text-[11px] text-slate-500">
+                      Sold: {row.soldQty} • Returnable: {row.maxReturnable} • {formatBDT(row.unitPrice)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="number"
+                      min="0"
+                      max={row.maxReturnable}
+                      value={row.quantity}
+                      disabled={row.maxReturnable === 0}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setReturnItems((prev) =>
+                          prev.map((it, i) => (i === idx ? { ...it, quantity: val } : it))
+                        );
+                      }}
+                      className="w-16 rounded-lg border border-slate-200 px-2 py-1 font-mono"
+                    />
+                    <select
+                      value={row.item_condition}
+                      disabled={row.maxReturnable === 0}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setReturnItems((prev) =>
+                          prev.map((it, i) => (i === idx ? { ...it, item_condition: val } : it))
+                        );
+                      }}
+                      className="rounded-lg border border-slate-200 px-2 py-1"
+                    >
+                      <option value="good">Good (Restock)</option>
+                      <option value="damaged">Damaged</option>
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Refund Method</label>
+              <select
+                value={returnMethod}
+                onChange={(e) => setReturnMethod(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="cash">Cash</option>
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="card">Card</option>
+                <option value="due_adjustment">Customer Due Adjustment</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Reason (Optional)</label>
+              <input
+                type="text"
+                maxLength={500}
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+                placeholder="e.g. Expired item, wrong size, damaged packaging"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+          </form>
         </Modal>
       )}
     </div>

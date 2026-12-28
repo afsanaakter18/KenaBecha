@@ -1,3 +1,4 @@
+import { apiFetch } from '../../services/apiClient';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package,
@@ -24,6 +25,7 @@ import {
 import { StatCard } from '../../components/dashboard';
 import { PageHeader, StatusBadge, Modal } from '../../components/common';
 import CatalogImportModal from './CatalogImportModal';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const PRODUCTS_API_URL = `${API_BASE_URL}/api/products`;
@@ -347,6 +349,7 @@ function ProductFormFields({
  * Enterprise Product Management Module
  */
 export default function Products() {
+  const { t } = useLanguage();
   // Product & category datasets fetched from MySQL backend
   const [products, setProducts] = useState([]);
   const [dbCategories, setDbCategories] = useState([]);
@@ -392,7 +395,7 @@ export default function Products() {
 
     async function loadProductsAndCategories() {
       try {
-        const productsResponse = await fetch(PRODUCTS_API_URL, {
+        const productsResponse = await apiFetch(PRODUCTS_API_URL, {
           signal: controller.signal,
         });
         let productsResult = null;
@@ -415,7 +418,7 @@ export default function Products() {
 
         // Fetch categories non-fatally so products still load even if categories fail
         try {
-          const categoriesResponse = await fetch(CATEGORIES_API_URL, {
+          const categoriesResponse = await apiFetch(CATEGORIES_API_URL, {
             signal: controller.signal,
           });
           if (categoriesResponse.ok) {
@@ -537,7 +540,7 @@ export default function Products() {
 
     setIsSubmitting(true);
     try {
-      const response = await fetch(PRODUCTS_API_URL, {
+      const response = await apiFetch(PRODUCTS_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildProductPayload(formData)),
@@ -613,7 +616,7 @@ export default function Products() {
 
     setIsSubmitting(true);
     try {
-      const response = await fetch(`${PRODUCTS_API_URL}/${editingProduct.id}`, {
+      const response = await apiFetch(`${PRODUCTS_API_URL}/${editingProduct.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildProductPayload(formData)),
@@ -671,7 +674,7 @@ export default function Products() {
     setIsDeleting(true);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${PRODUCTS_API_URL}/${deleteConfirmProduct.id}`,
         { method: 'DELETE' }
       );
@@ -711,10 +714,10 @@ export default function Products() {
     <div className="space-y-6 max-w-7xl w-full mx-auto">
       {/* 1. Page Header with Breadcrumbs */}
       <PageHeader
-        title="Product Management"
-        subtitle="Manage master retail catalog, prices, and inventory stock thresholds."
-        badge="Catalog"
-        breadcrumbs={[{ label: 'Products' }]}
+        title={t('products.title')}
+        subtitle={t('products.subtitle')}
+        badge={t('common.liveData')}
+        breadcrumbs={[{ label: t('nav.products') }]}
       >
         <div className="flex flex-wrap items-center gap-2">
           <button

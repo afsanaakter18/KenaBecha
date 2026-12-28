@@ -1,7 +1,9 @@
+import { apiFetch } from '../../services/apiClient';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Barcode,
+  Camera,
   ShoppingCart,
   Plus,
   Minus,
@@ -19,11 +21,14 @@ import {
   Package,
   X,
 } from 'lucide-react';
+import { BrowserMultiFormatReader } from '@zxing/browser';
 import { PageHeader, Modal } from '../../components/common';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const PRODUCTS_API_URL = `${API_BASE_URL}/api/products`;
 const SALES_API_URL = `${API_BASE_URL}/api/sales`;
+const CUSTOMERS_API_URL = `${API_BASE_URL}/api/customers`;
 
 /**
  * Map a product record returned by GET /api/products (MySQL)
@@ -45,20 +50,18 @@ function mapBackendProduct(item) {
   };
 }
 
-/**
- * Demo Registered Customers for POS
- */
-const POS_CUSTOMERS = [
-  { id: 'walk-in', name: 'Walk-in Customer', phone: 'N/A', bakiBalance: 0 },
-  { id: 'c1', name: 'Rahim Chowdhury', phone: '01711-***892', bakiBalance: 0 },
-  { id: 'c2', name: 'Fatima Akter', phone: '01819-***431', bakiBalance: 450 },
-  { id: 'c3', name: 'Tanvir Enterprise', phone: '01912-***775', bakiBalance: 3200 },
-];
+const WALK_IN_CUSTOMER = {
+  id: 'walk-in',
+  name: 'Walk-in Customer',
+  phone: 'N/A',
+  bakiBalance: 0,
+};
 
 /**
  * Enterprise Retail POS (Point of Sale) Component
  */
 export default function POS() {
+  const { t, formatCurrency, formatNumber } = useLanguage();
   const [products, setProducts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -69,9 +72,18 @@ export default function POS() {
   const [barcodeInput, setBarcodeInput] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState('walk-in');
+  const [selectedCustomer, setSelectedCustomer] = useState(WALK_IN_CUSTOMER);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerResults, setCustomerResults] = useState([]);
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
+  const [isCustomerSearching, setIsCustomerSearching] = useState(false);
+  const customerBoxRef = useRef(null);
   const [discountPercent, setDiscountPercent] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState('cash'); // 'cash' | 'bkash' | 'nagad' | 'card' | 'baki'
   const [tenderedAmount, setTenderedAmount] = useState('');
+  const [bakiMode, setBakiMode] = useState('full'); // 'full' | 'partial'
+  const [bakiPaidAmount, setBakiPaidAmount] = useState('');
+  const [bakiPaymentMethod, setBakiPaymentMethod] = useState('cash');
 
   // Receipt & Checkout submission state
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
@@ -80,10 +92,19 @@ export default function POS() {
   const [checkoutError, setCheckoutError] = useState(null);
   const checkoutKeyRef = useRef(null);
 
+  // Hardware & Camera barcode scanner state
+  const barcodeInputRef = useRef(null);
+  const videoRef = useRef(null);
+  const scannerControlsRef = useRef(null);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [cameraError, setCameraError] = useState(null);
+  const [isCameraStarting, setIsCameraStarting] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
   // Reset idempotency key whenever cart contents or checkout terms change
   useEffect(() => {
     checkoutKeyRef.current = null;
-  }, [cart, discountPercent, paymentMethod, selectedCustomerId, tenderedAmount]);
+  }, [cart, discountPercent, paymentMethod, selectedCustomerId, tenderedAmount, bakiMode, bakiPaidAmount, bakiPaymentMethod]);
 
   const handleRetryFetch = () => {
     setIsLoading(true);
@@ -97,7 +118,7 @@ export default function POS() {
 
     async function loadProducts() {
       try {
-        const response = await fetch(PRODUCTS_API_URL, {
+        const response = await apiFetch(PRODUCTS_API_URL, {
           signal: controller.signal,
         });
         let result = null;
@@ -216,11 +237,10 @@ export default function POS() {
     }
   };
 
-  // Barcode / SKU / ID quick lookup
-  const handleBarcodeSubmit = (e) => {
-    e.preventDefault();
-    const rawCode = barcodeInput.trim();
-    if (!rawCode) return;
+  // Barcode / SKU / ID quick lookup (shared by hardware scanner and camera scanner)
+  const processBarcode = (rawInput) => {
+    const rawCode = String(rawInput || '').trim();
+    if (!rawCode) return false;
     const code = rawCode.toLowerCase();
 
     const matched = products.find(
@@ -235,19 +255,150 @@ export default function POS() {
       if (matched.stock - inCart <= 0) {
         alert(`"${matched.name}" is out of available stock.`);
         setBarcodeInput('');
-        return;
+        barcodeInputRef.current?.focus();
+        return false;
       }
       handleAddToCart(matched);
       setBarcodeInput('');
-    } else {
-      alert(`Barcode/SKU "${barcodeInput}" not found in current inventory.`);
-      setBarcodeInput('');
+      barcodeInputRef.current?.focus();
+      return true;
+    }
+
+    alert(`Barcode/SKU "${rawCode}" not found in current inventory.`);
+    setBarcodeInput('');
+    barcodeInputRef.current?.focus();
+    return false;
+  };
+
+  const handleBarcodeSubmit = (e) => {
+    e.preventDefault();
+    processBarcode(barcodeInput);
+  };
+
+  // Focus hardware barcode input reliably on mount and when closing modals
+  useEffect(() => {
+    if (!cameraModalOpen && !receiptModalOpen) {
+      barcodeInputRef.current?.focus();
+    }
+  }, [cameraModalOpen, receiptModalOpen, isLoading]);
+
+  const stopCameraScanner = () => {
+    if (scannerControlsRef.current) {
+      try {
+        scannerControlsRef.current.stop();
+      } catch {
+        // Ignore stop errors on already-released tracks
+      }
+      scannerControlsRef.current = null;
+    }
+    const videoEl = videoRef.current;
+    if (videoEl && videoEl.srcObject) {
+      const tracks = videoEl.srcObject.getTracks?.() || [];
+      tracks.forEach((track) => track.stop());
+      videoEl.srcObject = null;
     }
   };
+
+  const handleCloseCameraModal = () => {
+    stopCameraScanner();
+    setCameraModalOpen(false);
+    setCameraError(null);
+    setIsCameraStarting(false);
+  };
+
+  // Start / stop @zxing/browser camera scanner cleanly with modal lifecycle
+  useEffect(() => {
+    if (!cameraModalOpen) return undefined;
+
+    let cancelled = false;
+    let handledScan = false;
+    const reader = new BrowserMultiFormatReader();
+
+    async function startScanner() {
+      setCameraError(null);
+      setIsCameraStarting(true);
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(
+          'Camera access is not supported in this browser or context. Use HTTPS or localhost.'
+        );
+        setIsCameraStarting(false);
+        return;
+      }
+
+      try {
+        const videoEl = videoRef.current;
+        if (!videoEl || cancelled) return;
+
+        const controls = await reader.decodeFromConstraints(
+          { video: { facingMode: { ideal: 'environment' } } },
+          videoEl,
+          (result, err) => {
+            if (cancelled || handledScan) return;
+            if (result) {
+              const scannedText = result.getText?.().trim();
+              if (scannedText) {
+                handledScan = true;
+                stopCameraScanner();
+                setCameraModalOpen(false);
+                setIsCameraStarting(false);
+                processBarcode(scannedText);
+              }
+            } else if (err && err.name && err.name !== 'NotFoundException') {
+              // Ignore per-frame NotFoundException; surface unexpected scan errors only once
+              if (err.name === 'ChecksumException' || err.name === 'FormatException') {
+                return;
+              }
+            }
+          }
+        );
+
+        if (cancelled) {
+          controls?.stop();
+          return;
+        }
+        scannerControlsRef.current = controls;
+      } catch (err) {
+        if (cancelled) return;
+        const name = err?.name || '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setCameraError(
+            'Camera permission denied. Please allow camera access in your browser settings and try again.'
+          );
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setCameraError('No camera device found on this device.');
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          setCameraError(
+            'Camera is already in use by another application. Close it and try again.'
+          );
+        } else {
+          setCameraError(
+            err?.message || 'Unable to start camera scanner. Please try again.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsCameraStarting(false);
+        }
+      }
+    }
+
+    startScanner();
+
+    return () => {
+      cancelled = true;
+      stopCameraScanner();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraModalOpen]);
 
   // Calculations
   const subtotal = useMemo(() => {
     return cart.reduce((sum, item) => sum + item.sellingPrice * item.qty, 0);
+  }, [cart]);
+
+  const cartItemCount = useMemo(() => {
+    return cart.reduce((sum, item) => sum + item.qty, 0);
   }, [cart]);
 
   const discountAmount = useMemo(() => {
@@ -261,8 +412,50 @@ export default function POS() {
 
   const totalPayable = subtotal - discountAmount + taxAmount;
 
-  const currentCustomer =
-    POS_CUSTOMERS.find((c) => c.id === selectedCustomerId) || POS_CUSTOMERS[0];
+  const currentCustomer = selectedCustomer || WALK_IN_CUSTOMER;
+
+  // Close customer autocomplete dropdown when clicking outside
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (customerBoxRef.current && !customerBoxRef.current.contains(e.target)) {
+        setIsCustomerDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, []);
+
+  // Fetch matching customers live from GET /api/customers
+  useEffect(() => {
+    if (!isCustomerDropdownOpen) return undefined;
+    const controller = new AbortController();
+    const q = customerSearch.trim();
+    const url = q
+      ? `${CUSTOMERS_API_URL}?q=${encodeURIComponent(q)}`
+      : CUSTOMERS_API_URL;
+
+    async function loadCustomers() {
+      try {
+        setIsCustomerSearching(true);
+        const res = await apiFetch(url, { signal: controller.signal, cache: 'no-store' });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.success && Array.isArray(json.data)) {
+          setCustomerResults(json.data);
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+      } finally {
+        if (!controller.signal.aborted) setIsCustomerSearching(false);
+      }
+    }
+
+    loadCustomers();
+    return () => controller.abort();
+  }, [customerSearch, isCustomerDropdownOpen]);
 
   const changeDue =
     Number(tenderedAmount) >= totalPayable
@@ -289,6 +482,20 @@ export default function POS() {
       }
     }
 
+    if (paymentMethod === 'baki' && bakiMode === 'partial') {
+      const partialPaid = Number(bakiPaidAmount);
+      if (!Number.isFinite(partialPaid) || partialPaid <= 0) {
+        setCheckoutError('Please enter a valid Paid Amount greater than 0 for Partial Payment.');
+        return;
+      }
+      if (partialPaid >= totalPayable) {
+        setCheckoutError(
+          `Paid Amount (৳${partialPaid}) must be less than Total Payable (৳${totalPayable.toLocaleString()}). Use Full Payment instead.`
+        );
+        return;
+      }
+    }
+
     if (!checkoutKeyRef.current) {
       checkoutKeyRef.current =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -303,7 +510,9 @@ export default function POS() {
 
     const resolvedTendered =
       paymentMethod === 'baki'
-        ? 0
+        ? bakiMode === 'partial'
+          ? Number(bakiPaidAmount)
+          : 0
         : paymentMethod === 'cash' && String(tenderedAmount).trim() !== ''
         ? Number(tenderedAmount)
         : totalPayable;
@@ -316,6 +525,9 @@ export default function POS() {
       })),
       discount_percent: discountPercent,
       payment_method: paymentMethod,
+      ...(paymentMethod === 'baki' && bakiMode === 'partial'
+        ? { initial_payment_method: bakiPaymentMethod }
+        : {}),
       tendered_amount: resolvedTendered,
       customer_id: numericCustomerId,
       customer_name: currentCustomer.name,
@@ -324,7 +536,7 @@ export default function POS() {
 
     setIsCheckingOut(true);
     try {
-      const response = await fetch(SALES_API_URL, {
+      const response = await apiFetch(SALES_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -371,9 +583,13 @@ export default function POS() {
         saleId: sale.sale_id,
         orderId: sale.invoice_number,
         date: formattedDate,
-        customer: { name: sale.customer_name || currentCustomer.name },
+        customer: {
+          name: sale.customer_name || currentCustomer.name,
+          phone: currentCustomer.phone || 'N/A',
+        },
         items: (sale.items || []).map((line) => ({
           id: line.product_id,
+          sku: line.sku || '',
           name: line.name,
           qty: Number(line.quantity),
           sellingPrice: Number(line.unit_price),
@@ -383,6 +599,10 @@ export default function POS() {
         taxAmount: Number(sale.tax),
         totalPayable: Number(sale.total_amount),
         paymentMethod: sale.payment_method,
+        initialPaymentMethod:
+          sale.payment_method === 'baki' && Number(sale.amount_paid) > 0
+            ? bakiPaymentMethod
+            : null,
         tenderedAmount: Number(sale.tendered_amount),
         changeDue: Number(sale.change_due),
         amountPaid: Number(sale.amount_paid),
@@ -391,9 +611,13 @@ export default function POS() {
 
       checkoutKeyRef.current = null;
       setCompletedOrder(orderRecord);
+      setMobileCartOpen(false);
       setReceiptModalOpen(true);
       setCart([]);
       setTenderedAmount('');
+      setBakiMode('full');
+      setBakiPaidAmount('');
+      setBakiPaymentMethod('cash');
       setDiscountPercent(0);
       setCheckoutError(null);
     } catch (err) {
@@ -410,18 +634,18 @@ export default function POS() {
   return (
     <div className="space-y-5 max-w-7xl w-full mx-auto pos-page-container">
       {/* Main Interactive POS Area (Hidden during receipt printing) */}
-      <div className="no-print space-y-5">
+      <div className="no-print space-y-5 pb-20 lg:pb-0">
         {/* 1. Header */}
         <PageHeader
-          title="Point of Sale (POS)"
-          subtitle="High-speed checkout terminal for retail counters and cashier operations."
-          badge="Terminal #01"
-          breadcrumbs={[{ label: 'POS Terminal' }]}
+          title={t('pos.title')}
+          subtitle={t('pos.subtitle')}
+          badge={t('pos.badge')}
+          breadcrumbs={[{ label: t('pos.title') }]}
         >
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              Scanner Active
+              {t('pos.scannerActive')}
             </span>
           </div>
         </PageHeader>
@@ -440,7 +664,7 @@ export default function POS() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search products by name, SKU, ID, or barcode..."
+                  placeholder={t('pos.searchPlaceholder')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-3 py-2 text-xs text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
               </div>
@@ -449,18 +673,34 @@ export default function POS() {
               <form onSubmit={handleBarcodeSubmit} className="relative">
                 <Barcode className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
+                  ref={barcodeInputRef}
                   type="text"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder="Scan or enter barcode / SKU..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-14 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  autoFocus
+                  placeholder={t('pos.barcodePlaceholder')}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-24 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
-                <button
-                  type="submit"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-slate-800 cursor-pointer"
-                >
-                  Scan
-                </button>
+                <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraError(null);
+                      setCameraModalOpen(true);
+                    }}
+                    title={t('pos.scanWithCamera')}
+                    aria-label={t('pos.scanWithCamera')}
+                    className="rounded-lg bg-blue-600 p-1.5 text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    {t('pos.scan')}
+                  </button>
+                </div>
               </form>
             </div>
 
@@ -477,7 +717,7 @@ export default function POS() {
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
-                  {cat === 'all' ? 'All Items' : cat}
+                  {cat === 'all' ? t('pos.allItems') : cat}
                 </button>
               ))}
             </div>
@@ -599,9 +839,23 @@ export default function POS() {
           )}
         </div>
 
-        {/* Right Column: Register & Cart (5 cols on desktop) */}
-        <div className="lg:col-span-5 xl:col-span-4">
-          <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs flex flex-col h-full sticky top-20">
+        {/* Mobile Cart Backdrop */}
+        {mobileCartOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobileCartOpen(false)}
+          />
+        )}
+
+        {/* Right Column: Register & Cart (5 cols on desktop; slide-up drawer on mobile) */}
+        <div
+          className={
+            mobileCartOpen
+              ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88vh] flex flex-col lg:static lg:max-h-none lg:z-auto lg:block lg:col-span-5 xl:col-span-4'
+              : 'max-lg:hidden lg:col-span-5 xl:col-span-4'
+          }
+        >
+          <div className="rounded-t-2xl lg:rounded-2xl border border-slate-200/80 bg-white shadow-xl lg:shadow-xs flex flex-col h-full max-h-[88vh] lg:max-h-none lg:sticky lg:top-20 overflow-y-auto lg:overflow-visible">
             {/* Ticket Header & Customer Selector */}
             <div className="border-b border-slate-100 p-4 space-y-3 bg-slate-50/60 rounded-t-2xl">
               <div className="flex items-center justify-between">
@@ -610,39 +864,131 @@ export default function POS() {
                     <ShoppingCart className="h-4 w-4" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-bold text-slate-900">Current Ticket</h2>
-                    <p className="text-[10px] text-slate-400">POS Order #KB-9042</p>
+                    <h2 className="text-sm font-bold text-slate-900">{t('pos.currentTicket')}</h2>
+                    <p className="text-[10px] text-slate-400">POS Order</p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleClearCart}
-                  className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                  title="Clear Cart"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleClearCart}
+                    className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                    title={t('pos.clearCart')}
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileCartOpen(false)}
+                    className="lg:hidden rounded-lg p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                    aria-label={t('pos.closeCart')}
+                    title={t('pos.closeCart')}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
-              {/* Customer Selector */}
-              <div>
+              {/* Customer Selector (Live GET /api/customers Autocomplete) */}
+              <div ref={customerBoxRef} className="relative">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Customer Account
+                  {t('pos.customerAccount')}
                 </label>
                 <div className="flex items-center gap-2">
-                  <User className="h-4 w-4 text-slate-400" />
-                  <select
-                    value={selectedCustomerId}
-                    onChange={(e) => setSelectedCustomerId(e.target.value)}
-                    className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-blue-500 focus:outline-none"
-                  >
-                    {POS_CUSTOMERS.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.bakiBalance > 0 ? `(Baki: ৳${c.bakiBalance})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <User className="h-4 w-4 text-slate-400 shrink-0" />
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      value={isCustomerDropdownOpen ? customerSearch : currentCustomer.name}
+                      onFocus={() => {
+                        setCustomerSearch('');
+                        setIsCustomerDropdownOpen(true);
+                      }}
+                      onChange={(e) => {
+                        setCustomerSearch(e.target.value);
+                        setIsCustomerDropdownOpen(true);
+                      }}
+                      placeholder={t('pos.searchCustomer')}
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-slate-200 bg-white pl-2.5 pr-7 py-1.5 text-xs font-semibold text-slate-800 focus:border-blue-500 focus:outline-none"
+                    />
+                    {selectedCustomerId !== 'walk-in' && !isCustomerDropdownOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCustomerId('walk-in');
+                          setSelectedCustomer(WALK_IN_CUSTOMER);
+                          setCustomerSearch('');
+                        }}
+                        title="Switch to Walk-in Customer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {isCustomerDropdownOpen && (
+                      <div className="absolute left-0 right-0 top-full z-40 mt-1 rounded-xl border border-slate-200 bg-white shadow-lg overflow-hidden">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setSelectedCustomerId('walk-in');
+                            setSelectedCustomer(WALK_IN_CUSTOMER);
+                            setCustomerSearch('');
+                            setIsCustomerDropdownOpen(false);
+                          }}
+                          className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 border-b border-slate-100 cursor-pointer"
+                        >
+                          Walk-in Customer (Guest)
+                        </button>
+                        {isCustomerSearching ? (
+                          <div className="px-3 py-2.5 text-[11px] text-slate-500 flex items-center gap-1.5">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <span>Searching customers...</span>
+                          </div>
+                        ) : customerResults.length === 0 ? (
+                          <div className="px-3 py-2.5 text-[11px] text-slate-500">
+                            No matching customers found.
+                          </div>
+                        ) : (
+                          <ul className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                            {customerResults.map((c) => (
+                              <li key={c.id}>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setSelectedCustomerId(c.id);
+                                    setSelectedCustomer({
+                                      id: c.id,
+                                      name: c.name,
+                                      phone: c.phone || 'N/A',
+                                      bakiBalance: Number(c.total_due ?? 0),
+                                    });
+                                    setCustomerSearch('');
+                                    setIsCustomerDropdownOpen(false);
+                                  }}
+                                  className="w-full text-left px-3 py-2 hover:bg-blue-50/70 cursor-pointer"
+                                >
+                                  <p className="text-xs font-semibold text-slate-900 truncate">
+                                    {c.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {c.phone || 'No phone'}
+                                    {Number(c.total_due) > 0
+                                      ? ` • Due: ৳${Number(c.total_due).toLocaleString()}`
+                                      : ''}
+                                  </p>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -738,27 +1084,27 @@ export default function POS() {
               </div>
 
               <div className="flex justify-between text-xs text-slate-600">
-                <span>VAT / Tax (5%)</span>
-                <span className="font-mono font-semibold">৳{taxAmount.toLocaleString()}</span>
+                <span>{t('pos.tax')}</span>
+                <span className="font-mono font-semibold">{formatCurrency(taxAmount)}</span>
               </div>
 
               <div className="border-t border-slate-200 pt-2 flex justify-between items-baseline">
-                <span className="text-sm font-bold text-slate-900">Total Payable</span>
+                <span className="text-sm font-bold text-slate-900">{t('pos.totalPayable')}</span>
                 <span className="text-xl font-extrabold text-blue-600 font-mono">
-                  ৳{totalPayable.toLocaleString()}
+                  {formatCurrency(totalPayable)}
                 </span>
               </div>
 
               {/* Payment Methods */}
               <div className="pt-2">
-                <p className="text-[11px] font-semibold text-slate-600 mb-1.5">Payment Method</p>
+                <p className="text-[11px] font-semibold text-slate-600 mb-1.5">{t('pos.paymentMethod')}</p>
                 <div className="grid grid-cols-5 gap-1.5 text-xs font-semibold">
                   {[
-                    { id: 'cash', label: 'Cash', icon: Banknote },
-                    { id: 'bkash', label: 'bKash', icon: Smartphone },
-                    { id: 'nagad', label: 'Nagad', icon: Smartphone },
-                    { id: 'card', label: 'Card', icon: CreditCard },
-                    { id: 'baki', label: 'Baki', icon: User },
+                    { id: 'cash', label: t('pos.cash'), icon: Banknote },
+                    { id: 'bkash', label: t('pos.bkash'), icon: Smartphone },
+                    { id: 'nagad', label: t('pos.nagad'), icon: Smartphone },
+                    { id: 'card', label: t('pos.card'), icon: CreditCard },
+                    { id: 'baki', label: t('pos.baki'), icon: User },
                   ].map((m) => {
                     const Icon = m.icon;
                     return (
@@ -803,6 +1149,82 @@ export default function POS() {
                 </div>
               )}
 
+              {/* Baki / Credit sub-options */}
+              {paymentMethod === 'baki' && (
+                <div className="pt-1 space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/50 p-2.5 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBakiMode('full');
+                        setBakiPaidAmount('');
+                        setCheckoutError(null);
+                      }}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        bakiMode === 'full'
+                          ? 'border-amber-500 bg-amber-500 text-white'
+                          : 'border-amber-200 bg-white text-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      Full Baki
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBakiMode('partial');
+                        setCheckoutError(null);
+                      }}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        bakiMode === 'partial'
+                          ? 'border-amber-500 bg-amber-500 text-white'
+                          : 'border-amber-200 bg-white text-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      Partial Payment
+                    </button>
+                  </div>
+
+                  {bakiMode === 'full' ? (
+                    <p className="text-[11px] text-amber-800">
+                      Paid now: <strong className="font-mono">৳0</strong> • Full due:{' '}
+                      <strong className="font-mono">৳{totalPayable.toLocaleString()}</strong>
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max={Math.max(0, totalPayable - 0.01)}
+                          value={bakiPaidAmount}
+                          onChange={(e) => setBakiPaidAmount(e.target.value)}
+                          placeholder="Paid amount (৳)"
+                          className="flex-1 rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-amber-500 focus:outline-none"
+                        />
+                        <select
+                          value={bakiPaymentMethod}
+                          onChange={(e) => setBakiPaymentMethod(e.target.value)}
+                          aria-label="Initial payment method"
+                          className="rounded-xl border border-amber-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-amber-500 focus:outline-none"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="bkash">bKash</option>
+                          <option value="nagad">Nagad</option>
+                          <option value="card">Card</option>
+                        </select>
+                      </div>
+                      <p className="text-[11px] text-amber-800">
+                        Remaining Due:{' '}
+                        <strong className="font-mono">
+                          ৳{Math.max(0, totalPayable - (Number(bakiPaidAmount) || 0)).toLocaleString()}
+                        </strong>
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Checkout Error Banner (preserves cart on failure) */}
               {checkoutError && (
                 <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
@@ -835,14 +1257,34 @@ export default function POS() {
                 )}
                 <span>
                   {isCheckingOut
-                    ? 'Processing Sale...'
-                    : `Complete Checkout (৳${totalPayable.toLocaleString()})`}
+                    ? t('pos.processingSale')
+                    : `${t('pos.completeCheckout')} (${formatCurrency(totalPayable)})`}
                 </span>
               </button>
             </div>
           </div>
         </div>
       </div>
+
+        {/* Mobile Sticky Bottom Cart Bar */}
+        {!mobileCartOpen && (
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-sm p-3 shadow-lg lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(true)}
+              className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md hover:bg-blue-700 active:scale-[0.99] transition-all flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <ShoppingCart className="h-4 w-4" />
+                <span>
+                  {t('pos.cart')} ({formatNumber(cartItemCount)}{' '}
+                  {cartItemCount === 1 ? t('pos.item') : t('pos.items')})
+                </span>
+              </span>
+              <span className="font-mono">{formatCurrency(totalPayable)}</span>
+            </button>
+          </div>
+        )}
     </div>
 
       {/* Printable Receipt Preview Modal */}
@@ -883,23 +1325,55 @@ export default function POS() {
               <h4 className="font-bold text-sm text-slate-900">KenaBecha Super Store</h4>
               <p className="text-[10px] text-slate-500">Mirpur-10 Main Outlet, Dhaka</p>
               <p className="text-[10px] text-slate-500">BIN: 00234199-0102 • VAT Reg.</p>
+              {completedOrder.paymentMethod === 'baki' && (
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 mt-1">
+                  Baki / Credit Receipt
+                </p>
+              )}
               <p className="text-[11px] text-slate-700 font-bold mt-1">Invoice #{completedOrder.orderId}</p>
               <p className="text-[10px] text-slate-400">{completedOrder.date}</p>
             </div>
 
-            <div className="text-[11px] text-slate-600">
+            <div className="text-[11px] text-slate-600 space-y-0.5">
               <p>Customer: {completedOrder.customer.name}</p>
-              <p>Payment: {completedOrder.paymentMethod.toUpperCase()}</p>
+              {completedOrder.customer.phone && completedOrder.customer.phone !== 'N/A' && (
+                <p>Phone: {completedOrder.customer.phone}</p>
+              )}
+              <p>
+                Payment:{' '}
+                {completedOrder.paymentMethod === 'baki'
+                  ? 'BAKI / CREDIT'
+                  : completedOrder.paymentMethod.toUpperCase()}
+              </p>
+              {completedOrder.initialPaymentMethod && (
+                <p>Initial Paid Via: {completedOrder.initialPaymentMethod.toUpperCase()}</p>
+              )}
+              <p className="font-bold text-slate-800">
+                Status:{' '}
+                {completedOrder.dueAmount <= 0
+                  ? 'PAID'
+                  : completedOrder.amountPaid > 0
+                  ? 'PARTIALLY PAID'
+                  : 'UNPAID'}
+              </p>
             </div>
 
             {/* Itemized Table */}
-            <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1">
+            <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1.5">
               {completedOrder.items.map((it) => (
                 <div key={it.id} className="flex justify-between text-[11px] gap-2">
-                  <span className="truncate max-w-[180px] receipt-item-name">
-                    {it.name} x {it.qty}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate receipt-item-name font-medium text-slate-800">
+                      {it.name}
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {it.sku ? `${it.sku} • ` : ''}
+                      {it.qty} × ৳{it.sellingPrice.toLocaleString()}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-semibold text-slate-900">
+                    ৳{(it.sellingPrice * it.qty).toLocaleString()}
                   </span>
-                  <span className="shrink-0 font-medium">৳{(it.sellingPrice * it.qty).toLocaleString()}</span>
                 </div>
               ))}
             </div>
@@ -921,8 +1395,20 @@ export default function POS() {
                 <span>৳{completedOrder.taxAmount.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-sm font-bold text-slate-900 border-t border-slate-300 pt-1">
-                <span>NET TOTAL:</span>
+                <span>Total Bill:</span>
                 <span>৳{completedOrder.totalPayable.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between text-slate-700 pt-0.5">
+                <span>Paid Amount:</span>
+                <span>৳{completedOrder.amountPaid.toLocaleString()}</span>
+              </div>
+              <div
+                className={`flex justify-between font-bold ${
+                  completedOrder.dueAmount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              >
+                <span>Remaining Due:</span>
+                <span>৳{completedOrder.dueAmount.toLocaleString()}</span>
               </div>
             </div>
 
@@ -930,6 +1416,52 @@ export default function POS() {
               <p>Thank you for shopping at KenaBecha!</p>
               <p>Software Powered by KenaBecha POS</p>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Mobile Camera Barcode Scanner Modal */}
+      {cameraModalOpen && (
+        <Modal
+          isOpen={cameraModalOpen}
+          onClose={handleCloseCameraModal}
+          title="Scan Barcode with Camera"
+          size="sm"
+          footer={
+            <button
+              type="button"
+              onClick={handleCloseCameraModal}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Close
+            </button>
+          }
+        >
+          <div className="space-y-3">
+            {cameraError ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{cameraError}</span>
+              </div>
+            ) : (
+              <div className="relative overflow-hidden rounded-xl bg-slate-950 aspect-video flex items-center justify-center">
+                <video
+                  ref={videoRef}
+                  className="h-full w-full object-cover"
+                  playsInline
+                  muted
+                />
+                {isCameraStarting && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/75 text-white text-xs">
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                    <span>Starting camera...</span>
+                  </div>
+                )}
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 text-center">
+              Point your camera at a product barcode or QR code. It will be added automatically when detected.
+            </p>
           </div>
         </Modal>
       )}

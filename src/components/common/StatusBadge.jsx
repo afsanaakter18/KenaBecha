@@ -1,4 +1,15 @@
 import React from 'react';
+import { useLanguage } from '../../i18n/LanguageContext';
+
+const STATUS_KEY_MAP = {
+  paid: 'status.paid',
+  partial: 'status.partial',
+  pending: 'status.pending',
+  cancelled: 'status.cancelled',
+  'in stock': 'status.inStock',
+  'low stock': 'status.lowStock',
+  'out of stock': 'status.outOfStock',
+};
 
 /**
  * Enterprise Status Badge Component
@@ -9,6 +20,9 @@ import React from 'react';
  * @param {'sm'|'md'} [props.size='sm'] - Badge size
  */
 export default function StatusBadge({ status, variant, size = 'sm' }) {
+  const { t } = useLanguage();
+  const statusKey = STATUS_KEY_MAP[String(status || '').toLowerCase()];
+  const displayLabel = statusKey ? t(statusKey, status) : status;
   // Derive variant if not explicitly supplied
   const resolvedVariant =
     variant ||
@@ -63,7 +77,7 @@ export default function StatusBadge({ status, variant, size = 'sm' }) {
       className={`inline-flex items-center rounded-full font-semibold border ${current.badge} ${sizeClasses}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${current.dot}`} />
-      <span>{status}</span>
+      <span>{displayLabel}</span>
     </span>
   );
 }

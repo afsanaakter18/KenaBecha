@@ -1,474 +1,461 @@
-import React, { useState, useMemo } from 'react';
+import { apiFetch } from '../../services/apiClient';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
-  UserCheck,
-  CreditCard,
-  UserPlus,
   Search,
   Phone,
-  Banknote,
+  MapPin,
+  Eye,
+  Plus,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+  DollarSign,
+  Wallet,
+  CheckCircle2,
 } from 'lucide-react';
-import { PageHeader, Modal } from '../../components/common';
+import { PageHeader, Modal, StatusBadge } from '../../components/common';
 import { StatCard } from '../../components/dashboard';
+import { useLanguage } from '../../i18n/LanguageContext';
 
-const INITIAL_CUSTOMERS = [
-  {
-    id: 1,
-    name: 'Rahim Chowdhury',
-    phone: '01711-482892',
-    address: 'Mirpur-10, Dhaka',
-    totalPurchases: 48500,
-    totalOrders: 18,
-    bakiBalance: 0,
-    status: 'Active',
-    lastPurchase: '19 Nov, 2026',
-  },
-  {
-    id: 2,
-    name: 'Fatima Akter',
-    phone: '01819-223431',
-    address: 'Pallabi, Mirpur, Dhaka',
-    totalPurchases: 22400,
-    totalOrders: 12,
-    bakiBalance: 450,
-    status: 'Baki Active',
-    lastPurchase: '19 Nov, 2026',
-  },
-  {
-    id: 3,
-    name: 'Tanvir Enterprise',
-    phone: '01912-887775',
-    address: 'Kazipara Bus Stand, Dhaka',
-    totalPurchases: 184500,
-    totalOrders: 42,
-    bakiBalance: 3200,
-    status: 'Baki Active',
-    lastPurchase: '18 Nov, 2026',
-  },
-  {
-    id: 4,
-    name: 'Kazi Nazmul Huda',
-    phone: '01678-554120',
-    address: 'Senpara Parbata, Mirpur',
-    totalPurchases: 14200,
-    totalOrders: 7,
-    bakiBalance: 0,
-    status: 'Active',
-    lastPurchase: '17 Nov, 2026',
-  },
-  {
-    id: 5,
-    name: 'Sadia Islam',
-    phone: '01755-908112',
-    address: 'Section 11, Mirpur',
-    totalPurchases: 9800,
-    totalOrders: 5,
-    bakiBalance: 0,
-    status: 'Active',
-    lastPurchase: '15 Nov, 2026',
-  },
-  {
-    id: 6,
-    name: 'Al-Hasan Super Store (Wholesale)',
-    phone: '01844-332199',
-    address: 'Mirpur-1, Dhaka',
-    totalPurchases: 295000,
-    totalOrders: 56,
-    bakiBalance: 12500,
-    status: 'Baki Active',
-    lastPurchase: '12 Nov, 2026',
-  },
-];
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const CUSTOMERS_API_URL = `${API_BASE_URL}/api/customers`;
+
+const formatBDT = (amount) => `৳${Number(amount || 0).toLocaleString()}`;
 
 export default function Customers() {
-  const [customers, setCustomers] = useState(INITIAL_CUSTOMERS);
+  const { t, formatCurrency, formatNumber } = useLanguage();
+  const [customers, setCustomers] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [reloadCount, setReloadCount] = useState(0);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterBakiOnly, setFilterBakiOnly] = useState(false);
+  const [detailsData, setDetailsData] = useState(null);
+  const [isDetailsLoading, setIsDetailsLoading] = useState(false);
 
-  // Modals
-  const [isAddCustomerOpen, setIsAddCustomerOpen] = useState(false);
-  const [paymentCustomer, setPaymentCustomer] = useState(null);
-  const [paymentAmount, setPaymentAmount] = useState('');
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [formData, setFormData] = useState({ name: '', phone: '', email: '', address: '' });
+  const [formError, setFormError] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  // Form state
-  const [formData, setFormData] = useState({
-    name: '',
-    phone: '',
-    address: '',
-    initialBaki: '',
-  });
+  useEffect(() => {
+    const controller = new AbortController();
+    const q = searchQuery.trim();
+    const url = q ? `${CUSTOMERS_API_URL}?q=${encodeURIComponent(q)}` : CUSTOMERS_API_URL;
 
-  // Calculate Metrics
-  const totalCustomers = customers.length;
-  const totalBakiOutstanding = useMemo(() => {
-    return customers.reduce((sum, c) => sum + c.bakiBalance, 0);
-  }, [customers]);
-  const customersWithBaki = customers.filter((c) => c.bakiBalance > 0).length;
-
-  // Filtered List
-  const filteredCustomers = useMemo(() => {
-    return customers.filter((c) => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        c.address.toLowerCase().includes(q);
-
-      const matchesBaki = !filterBakiOnly || c.bakiBalance > 0;
-      return matchesSearch && matchesBaki;
-    });
-  }, [customers, searchQuery, filterBakiOnly]);
-
-  // Handle Add Customer
-  const handleSaveCustomer = (e) => {
-    e.preventDefault();
-    if (!formData.name || !formData.phone) {
-      alert('Please enter customer name and phone');
-      return;
+    async function loadCustomers() {
+      try {
+        setError(null);
+        const response = await apiFetch(url, { signal: controller.signal, cache: 'no-store' });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.success) {
+          throw new Error(result?.message || `Failed to load customers (HTTP ${response.status})`);
+        }
+        setCustomers(Array.isArray(result.data) ? result.data : []);
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setError(
+          err.message === 'Failed to fetch'
+            ? `Could not reach the backend server at ${API_BASE_URL}.`
+            : err.message || 'Unable to load customers right now.'
+        );
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false);
+      }
     }
 
-    const newCust = {
-      id: Date.now(),
-      name: formData.name,
-      phone: formData.phone,
-      address: formData.address || 'Dhaka',
-      totalPurchases: 0,
-      totalOrders: 0,
-      bakiBalance: Number(formData.initialBaki) || 0,
-      status: Number(formData.initialBaki) > 0 ? 'Baki Active' : 'Active',
-      lastPurchase: 'New Registered',
-    };
+    loadCustomers();
+    return () => controller.abort();
+  }, [reloadCount, searchQuery]);
 
-    setCustomers([newCust, ...customers]);
-    setIsAddCustomerOpen(false);
-    setFormData({ name: '', phone: '', address: '', initialBaki: '' });
+  const metrics = useMemo(() => {
+    const totalSales = customers.reduce((sum, c) => sum + Number(c.total_amount ?? 0), 0);
+    const totalPaid = customers.reduce((sum, c) => sum + Number(c.total_paid ?? 0), 0);
+    const totalDue = customers.reduce((sum, c) => sum + Number(c.total_due ?? 0), 0);
+    return { count: customers.length, totalSales, totalPaid, totalDue };
+  }, [customers]);
+
+  const handleOpenDetails = async (customerId) => {
+    setIsDetailsLoading(true);
+    setDetailsData({ customer: { id: customerId }, summary: null, sales: [], payments: [] });
+    try {
+      const res = await apiFetch(`${CUSTOMERS_API_URL}/${customerId}`, { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setDetailsData(json.data);
+      }
+    } finally {
+      setIsDetailsLoading(false);
+    }
   };
 
-  // Handle Receive Payment for Baki Khata
-  const handleRecordPayment = (e) => {
+  const handleAddCustomer = async (e) => {
     e.preventDefault();
-    if (!paymentAmount || Number(paymentAmount) <= 0) {
-      alert('Please enter a valid received amount');
+    if (isSaving) return;
+    setFormError(null);
+    if (!formData.name.trim()) {
+      setFormError('Customer name is required.');
       return;
     }
 
-    const amt = Number(paymentAmount);
-    setCustomers(
-      customers.map((c) =>
-        c.id === paymentCustomer.id
-          ? {
-              ...c,
-              bakiBalance: Math.max(0, c.bakiBalance - amt),
-              status: c.bakiBalance - amt <= 0 ? 'Active' : 'Baki Active',
-            }
-          : c
-      )
-    );
-
-    alert(`Received ৳${amt.toLocaleString()} from ${paymentCustomer.name}. Receipt logged.`);
-    setPaymentCustomer(null);
-    setPaymentAmount('');
+    setIsSaving(true);
+    try {
+      const res = await apiFetch(CUSTOMERS_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: formData.name.trim(),
+          phone: formData.phone.trim() || null,
+          email: formData.email.trim() || null,
+          address: formData.address.trim() || null,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setFormError(json?.message || 'Failed to add customer.');
+        return;
+      }
+      setIsAddOpen(false);
+      setFormData({ name: '', phone: '', email: '', address: '' });
+      setReloadCount((c) => c + 1);
+    } catch (err) {
+      setFormError(err.message || 'Unable to save customer.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
     <div className="space-y-6 max-w-7xl w-full mx-auto">
-      {/* 1. Header */}
       <PageHeader
-        title="Customer Management & Baki Khata"
-        subtitle="Manage regular customers, transaction credit ledgers, and repayment history."
-        badge="CRM & Ledger"
-        breadcrumbs={[{ label: 'Customers' }]}
+        title={t('customers.title')}
+        subtitle={t('customers.subtitle')}
+        badge={t('common.liveData')}
+        breadcrumbs={[{ label: t('nav.customers') }]}
       >
         <button
           type="button"
-          onClick={() => setIsAddCustomerOpen(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-blue-700 transition-colors cursor-pointer"
+          onClick={() => {
+            setFormData({ name: '', phone: '', email: '', address: '' });
+            setFormError(null);
+            setIsAddOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 cursor-pointer"
         >
-          <UserPlus className="h-4 w-4" />
-          <span>Add Customer</span>
+          <Plus className="h-4 w-4" />
+          <span>{t('customers.addCustomer')}</span>
         </button>
       </PageHeader>
 
-      {/* 2. Customer Metrics */}
+      {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          title="Total Customers"
-          value={totalCustomers}
+          title={t('customers.totalCustomers')}
+          value={isLoading ? '—' : formatNumber(metrics.count)}
           icon={Users}
           colorScheme="blue"
-          trend={{
-            value: 'Registered',
-            isPositive: true,
-            label: 'in retail database',
-          }}
+          trend={{ value: t('nav.customers'), isPositive: true, label: '' }}
           badge="CRM"
         />
-
         <StatCard
-          title="Total Baki / Credit"
-          value={`৳${totalBakiOutstanding.toLocaleString()}`}
-          icon={CreditCard}
-          colorScheme="amber"
-          trend={{
-            value: `${customersWithBaki} accounts`,
-            isPositive: false,
-            label: 'outstanding balance',
-          }}
-          badge="Receivables"
-        />
-
-        <StatCard
-          title="Active This Month"
-          value={totalCustomers}
-          icon={UserCheck}
-          colorScheme="emerald"
-          trend={{
-            value: '100% active',
-            isPositive: true,
-            label: 'repeat purchasers',
-          }}
-          badge="Loyalty"
-        />
-
-        <StatCard
-          title="Collection Rate"
-          value="92.4%"
-          icon={Banknote}
+          title={t('customers.totalPurchases')}
+          value={isLoading ? '—' : formatCurrency(metrics.totalSales)}
+          icon={DollarSign}
           colorScheme="indigo"
-          trend={{
-            value: '+4.1%',
-            isPositive: true,
-            label: 'on-time credit payment',
-          }}
-          badge="Cash Flow"
+          trend={{ value: t('dashboard.activeInvoices'), isPositive: true, label: '' }}
+          badge={t('customers.purchases')}
+        />
+        <StatCard
+          title={t('customers.totalPaid')}
+          value={isLoading ? '—' : formatCurrency(metrics.totalPaid)}
+          icon={CheckCircle2}
+          colorScheme="emerald"
+          trend={{ value: t('common.paid'), isPositive: true, label: '' }}
+          badge={t('common.paid')}
+        />
+        <StatCard
+          title={t('customers.outstandingDue')}
+          value={isLoading ? '—' : formatCurrency(metrics.totalDue)}
+          icon={Wallet}
+          colorScheme="amber"
+          trend={{ value: t('common.due'), isPositive: false, label: '' }}
+          badge={t('customers.due')}
         />
       </div>
 
-      {/* 3. Customers Directory Table Card */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
-        {/* Search & Baki Filter Bar */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search customers by name, phone, or address..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-10 pr-4 py-2 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
-            />
-          </div>
+      {/* Search */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('customers.searchPlaceholder')}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-3 py-2 text-xs sm:text-sm focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+          />
+        </div>
+      </div>
 
-          <div className="flex items-center gap-2">
+      {/* Customers Table */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs overflow-hidden">
+        {isLoading ? (
+          <div className="py-14 flex flex-col items-center gap-2 text-xs text-slate-500">
+            <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+            <span>{t('customers.loading')}</span>
+          </div>
+        ) : error ? (
+          <div className="py-14 px-4 flex flex-col items-center gap-2 text-center">
+            <AlertCircle className="h-6 w-6 text-rose-600" />
+            <p className="text-sm font-semibold text-slate-900">{t('common.noData')}</p>
+            <p className="text-xs text-slate-500">{error}</p>
             <button
               type="button"
-              onClick={() => setFilterBakiOnly(!filterBakiOnly)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                filterBakiOnly
-                  ? 'border-amber-300 bg-amber-50 text-amber-700'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
+              onClick={() => {
+                setIsLoading(true);
+                setError(null);
+                setReloadCount((c) => c + 1);
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
             >
-              <CreditCard className="h-3.5 w-3.5" />
-              <span>Baki Accounts Only ({customersWithBaki})</span>
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{t('common.tryAgain')}</span>
             </button>
           </div>
-        </div>
-
-        {/* Responsive Table */}
-        <div className="-mx-5 px-5 overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50/70">
-                <th className="py-3 pl-3">Customer Name</th>
-                <th className="py-3">Contact Phone</th>
-                <th className="py-3">Address</th>
-                <th className="py-3 text-center">Orders</th>
-                <th className="py-3 text-right">Lifetime Spent</th>
-                <th className="py-3 text-right">Baki Balance</th>
-                <th className="py-3 pr-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {filteredCustomers.map((cust) => (
-                <tr key={cust.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="py-3.5 pl-3">
-                    <div className="font-semibold text-slate-900">{cust.name}</div>
-                    <div className="text-[11px] text-slate-400">Last visited: {cust.lastPurchase}</div>
-                  </td>
-                  <td className="py-3.5 text-xs font-mono text-slate-600">
-                    <span className="inline-flex items-center gap-1">
-                      <Phone className="h-3 w-3 text-slate-400" />
-                      {cust.phone}
-                    </span>
-                  </td>
-                  <td className="py-3.5 text-xs text-slate-600 truncate max-w-[150px]">
-                    {cust.address}
-                  </td>
-                  <td className="py-3.5 text-center font-semibold text-slate-700">
-                    {cust.totalOrders}
-                  </td>
-                  <td className="py-3.5 text-right font-mono font-bold text-slate-900">
-                    ৳{cust.totalPurchases.toLocaleString()}
-                  </td>
-                  <td className="py-3.5 text-right font-mono">
-                    {cust.bakiBalance > 0 ? (
-                      <span className="font-bold text-rose-600 bg-rose-50 border border-rose-200/80 rounded-md px-2 py-0.5 text-xs">
-                        ৳{cust.bakiBalance.toLocaleString()}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-emerald-600 font-medium">৳0 (Clear)</span>
-                    )}
-                  </td>
-                  <td className="py-3.5 pr-3 text-right">
-                    {cust.bakiBalance > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentCustomer(cust);
-                          setPaymentAmount(cust.bakiBalance.toString());
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors cursor-pointer"
-                      >
-                        <Banknote className="h-3 w-3" />
-                        <span>Pay Baki</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => alert(`Customer profile: ${cust.name}`)}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors"
-                      >
-                        Details
-                      </button>
-                    )}
-                  </td>
+        ) : customers.length === 0 ? (
+          <div className="py-14 px-4 text-center space-y-2">
+            <Users className="h-8 w-8 text-slate-300 mx-auto" />
+            <p className="text-sm font-semibold text-slate-900">
+              {searchQuery.trim() ? t('customers.noMatch') : t('customers.empty')}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">{t('dashboard.customer')}</th>
+                  <th className="py-3 px-4">{t('customers.phone')}</th>
+                  <th className="py-3 px-4">{t('customers.address')}</th>
+                  <th className="py-3 px-4 text-right">{t('customers.purchases')}</th>
+                  <th className="py-3 px-4 text-right">{t('customers.totalPaid')}</th>
+                  <th className="py-3 px-4 text-right">{t('customers.due')}</th>
+                  <th className="py-3 px-4 text-right">{t('returns.details')}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                {customers.map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-semibold text-slate-900">{c.name}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600">
+                      {c.phone ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="h-3.5 w-3.5 text-slate-400" />
+                          {c.phone}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-600 max-w-[200px]">
+                      {c.address ? (
+                        <span className="inline-flex items-start gap-1">
+                          <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+                          <span className="line-clamp-1">{c.address}</span>
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-semibold">
+                      {formatBDT(c.total_amount)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-emerald-700">
+                      {formatBDT(c.total_paid)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-amber-700">
+                      {formatBDT(c.total_due)}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDetails(c.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>{t('common.view')}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
+
+      {/* Customer Details Modal */}
+      {detailsData && (
+        <Modal
+          isOpen={Boolean(detailsData)}
+          onClose={() => setDetailsData(null)}
+          title={detailsData.customer?.name || 'Customer Details'}
+          subtitle={detailsData.customer?.phone || 'No phone recorded'}
+          size="lg"
+          footer={
+            <button
+              type="button"
+              onClick={() => setDetailsData(null)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              Close
+            </button>
+          }
+        >
+          {isDetailsLoading ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              <span>Loading customer history...</span>
+            </div>
+          ) : (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-slate-500">Total Purchases ({detailsData.summary?.total_purchases ?? 0})</p>
+                  <p className="text-sm font-bold font-mono">{formatBDT(detailsData.summary?.total_amount)}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="text-emerald-700">Total Paid</p>
+                  <p className="text-sm font-bold font-mono text-emerald-800">{formatBDT(detailsData.summary?.total_paid)}</p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-amber-700">Outstanding Due</p>
+                  <p className="text-sm font-bold font-mono text-amber-800">{formatBDT(detailsData.summary?.total_due)}</p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-100 font-bold text-slate-700">
+                  Invoice / Purchase History ({(detailsData.sales || []).length})
+                </div>
+                {(detailsData.sales || []).length === 0 ? (
+                  <p className="px-3.5 py-4 text-slate-500 text-center">No invoices recorded for this customer.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {detailsData.sales.map((s) => (
+                      <div key={s.id} className="px-3.5 py-2.5 flex flex-wrap justify-between items-center gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-blue-600">{s.invoice_number}</span>
+                          <StatusBadge status={String(s.status || '').replace(/^\w/, (ch) => ch.toUpperCase())} />
+                        </div>
+                        <div className="flex items-center gap-3 font-mono">
+                          <span>Bill: {formatBDT(s.total_amount)}</span>
+                          <span className="text-emerald-700">Paid: {formatBDT(s.amount_paid)}</span>
+                          <span className="text-amber-700 font-bold">Due: {formatBDT(s.due_amount)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-100 font-bold text-slate-700">
+                  Payment History ({(detailsData.payments || []).length})
+                </div>
+                {(detailsData.payments || []).length === 0 ? (
+                  <p className="px-3.5 py-4 text-slate-500 text-center">No payments recorded yet.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {detailsData.payments.map((p) => (
+                      <div key={p.id} className="px-3.5 py-2 flex justify-between items-center gap-2">
+                        <div>
+                          <span className="font-semibold uppercase text-slate-800">{p.payment_method}</span>
+                          <span className="ml-2 text-slate-500">{p.invoice_number || ''}</span>
+                          {p.reference_number && <span className="ml-2 text-slate-400">Ref: {p.reference_number}</span>}
+                        </div>
+                        <span className="font-mono font-bold text-emerald-700">+{formatBDT(p.amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
 
       {/* Add Customer Modal */}
-      <Modal
-        isOpen={isAddCustomerOpen}
-        onClose={() => setIsAddCustomerOpen(false)}
-        title="Add Customer Profile"
-        subtitle="Register regular retail shopper or wholesale account."
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setIsAddCustomerOpen(false)}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveCustomer}
-              className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer"
-            >
-              Register Customer
-            </button>
-          </>
-        }
-      >
-        <form onSubmit={handleSaveCustomer} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Full Name *</label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Mahbubur Rahman"
-              value={formData.name}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Mobile Number *</label>
-              <input
-                type="text"
-                required
-                placeholder="01711-******"
-                value={formData.phone}
-                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 font-mono focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Initial Baki / Debt (৳)</label>
-              <input
-                type="number"
-                placeholder="0"
-                value={formData.initialBaki}
-                onChange={(e) => setFormData({ ...formData, initialBaki: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 font-mono focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Address / Landmark</label>
-            <input
-              type="text"
-              placeholder="e.g. House 14, Road 3, Mirpur-10"
-              value={formData.address}
-              onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-        </form>
-      </Modal>
-
-      {/* Receive Baki Payment Modal */}
-      {paymentCustomer && (
+      {isAddOpen && (
         <Modal
-          isOpen={true}
-          onClose={() => setPaymentCustomer(null)}
-          title={`Receive Baki Payment: ${paymentCustomer.name}`}
-          subtitle={`Current Outstanding Debt: ৳${paymentCustomer.bakiBalance.toLocaleString()}`}
+          isOpen={isAddOpen}
+          onClose={() => !isSaving && setIsAddOpen(false)}
+          title="Add Customer"
+          size="sm"
           footer={
             <>
               <button
                 type="button"
-                onClick={() => setPaymentCustomer(null)}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                onClick={() => setIsAddOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={handleRecordPayment}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+                type="submit"
+                form="add-customer-form"
+                disabled={isSaving}
+                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
               >
-                Confirm Payment Receipt
+                {isSaving ? 'Saving...' : 'Save Customer'}
               </button>
             </>
           }
         >
-          <form onSubmit={handleRecordPayment} className="space-y-4">
+          <form id="add-customer-form" onSubmit={handleAddCustomer} className="space-y-3 text-xs">
+            {formError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                {formError}
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Amount Received (৳) *
-              </label>
+              <label className="block font-semibold text-slate-700 mb-1">Name *</label>
               <input
-                type="number"
+                type="text"
                 required
-                max={paymentCustomer.bakiBalance}
-                value={paymentAmount}
-                onChange={(e) => setPaymentAmount(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 font-mono text-lg font-bold focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
             </div>
-            <p className="text-xs text-slate-500">
-              Payment will be credited directly to {paymentCustomer.name}&apos;s ledger.
-            </p>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Phone</label>
+              <input
+                type="text"
+                value={formData.phone}
+                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Address</label>
+              <textarea
+                rows={2}
+                value={formData.address}
+                onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
           </form>
         </Modal>
       )}

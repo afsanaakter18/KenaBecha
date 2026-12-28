@@ -1,3 +1,4 @@
+import { apiFetch } from '../../services/apiClient';
 import React, { useState } from 'react';
 import {
   Upload,
@@ -84,7 +85,7 @@ export default function CatalogImportModal({
 
     setIsProcessing(true);
     try {
-      const response = await fetch(importApiUrl, {
+      const response = await apiFetch(importApiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildRequestBody(true)),
@@ -113,7 +114,7 @@ export default function CatalogImportModal({
     setIsProcessing(true);
 
     try {
-      const response = await fetch(importApiUrl, {
+      const response = await apiFetch(importApiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildRequestBody(false)),

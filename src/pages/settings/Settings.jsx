@@ -6,8 +6,11 @@ import {
   Save,
 } from 'lucide-react';
 import { PageHeader } from '../../components/common';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { StaffManagementPanel, AuditLogsPanel } from './StaffAuditSection';
 
 export default function Settings() {
+  const { t, language, setLanguage } = useLanguage();
   const [activeTab, setActiveTab] = useState('store'); // 'store' | 'pos' | 'staff'
 
   const [storeData, setStoreData] = useState({
@@ -33,19 +36,41 @@ export default function Settings() {
     <div className="space-y-6 max-w-7xl w-full mx-auto">
       {/* 1. Header */}
       <PageHeader
-        title="Settings & System Preferences"
-        subtitle="Configure store profile, business license, POS invoice parameters, and cashier permissions."
-        badge="Configuration"
-        breadcrumbs={[{ label: 'Settings' }]}
+        title={t('nav.settings')}
+        subtitle={t('common.language')}
+        badge={t('common.liveData')}
+        breadcrumbs={[{ label: t('nav.settings') }]}
       >
-        <button
-          type="button"
-          onClick={handleSaveSettings}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-blue-700 transition-colors cursor-pointer"
-        >
-          <Save className="h-4 w-4" />
-          <span>Save Changes</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setLanguage('en')}
+              className={`rounded-lg px-3 py-1.5 cursor-pointer ${
+                language === 'en' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage('bn')}
+              className={`rounded-lg px-3 py-1.5 cursor-pointer ${
+                language === 'bn' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              বাংলা
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveSettings}
+            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-blue-700 transition-colors cursor-pointer"
+          >
+            <Save className="h-4 w-4" />
+            <span>{t('common.save')}</span>
+          </button>
+        </div>
       </PageHeader>
 
       {/* 2. Settings Tabs Navigation */}
@@ -87,6 +112,19 @@ export default function Settings() {
         >
           <ShieldCheck className="h-4 w-4" />
           <span>Staff & Roles</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('audit')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 transition-colors cursor-pointer ${
+            activeTab === 'audit'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <ShieldCheck className="h-4 w-4" />
+          <span>Audit Logs</span>
         </button>
       </div>
 
@@ -245,52 +283,8 @@ export default function Settings() {
           </form>
         )}
 
-        {activeTab === 'staff' && (
-          <div className="space-y-4 max-w-3xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <h3 className="text-sm font-bold text-slate-900">
-                Staff Accounts & Role Permissions
-              </h3>
-              <button
-                type="button"
-                onClick={() => alert('UI Preview: Add Staff member form')}
-                className="text-xs font-bold text-blue-600 hover:text-blue-700"
-              >
-                + Add Staff Member
-              </button>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {[
-                { name: 'Admin Manager', role: 'Super Admin', email: 'admin@kenabecha.com', active: true },
-                { name: 'Sajid Cashier', role: 'POS Cashier', email: 'sajid@kenabecha.com', active: true },
-                { name: 'Tarek Warehouse', role: 'Inventory Specialist', email: 'tarek@kenabecha.com', active: true },
-              ].map((staff) => (
-                <div key={staff.email} className="py-3 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded-lg bg-slate-900 text-white font-bold flex items-center justify-center">
-                      {staff.name.substring(0, 2).toUpperCase()}
-                    </div>
-                    <div>
-                      <p className="font-semibold text-slate-900">{staff.name}</p>
-                      <p className="text-slate-400">{staff.email}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <span className="rounded-md bg-blue-50 px-2 py-0.5 font-semibold text-blue-700 text-[11px] border border-blue-200">
-                      {staff.role}
-                    </span>
-                    <span className="text-emerald-600 font-semibold flex items-center gap-1">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      Active
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {activeTab === 'staff' && <StaffManagementPanel />}
+        {activeTab === 'audit' && <AuditLogsPanel />}
       </div>
     </div>
   );

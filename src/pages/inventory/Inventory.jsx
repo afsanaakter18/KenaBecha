@@ -1,4 +1,6 @@
+import { apiFetch } from '../../services/apiClient';
 import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Warehouse,
   Boxes,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import { PageHeader, Modal } from '../../components/common';
 import { StatCard } from '../../components/dashboard';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const PRODUCTS_API_URL = `${API_BASE_URL}/api/products`;
@@ -98,8 +101,8 @@ function mapBackendMovement(item) {
  */
 async function fetchInventorySnapshot(signal) {
   const [productsRes, movementsRes] = await Promise.all([
-    fetch(PRODUCTS_API_URL, { signal }),
-    fetch(MOVEMENTS_API_URL, { signal }),
+    apiFetch(PRODUCTS_API_URL, { signal }),
+    apiFetch(MOVEMENTS_API_URL, { signal }),
   ]);
 
   let productsResult = null;
@@ -182,6 +185,8 @@ function validateAdjustmentForm(form) {
 }
 
 export default function Inventory() {
+  const { t } = useLanguage();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [products, setProducts] = useState([]);
   const [movements, setMovements] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -302,7 +307,7 @@ export default function Inventory() {
 
     setIsSubmitting(true);
     try {
-      const response = await fetch(ADJUSTMENTS_API_URL, {
+      const response = await apiFetch(ADJUSTMENTS_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -383,10 +388,10 @@ export default function Inventory() {
     <div className="space-y-6 max-w-7xl w-full mx-auto">
       {/* 1. Header */}
       <PageHeader
-        title="Inventory & Stock Management"
-        subtitle="Live warehouse balances, stock valuations, and inventory movement logs."
-        badge="Warehouse OS"
-        breadcrumbs={[{ label: 'Inventory' }]}
+        title={t('inventory.title')}
+        subtitle={t('inventory.subtitle')}
+        badge={t('common.liveData')}
+        breadcrumbs={[{ label: t('nav.inventory') }]}
       >
         <button
           type="button"
@@ -471,7 +476,82 @@ export default function Inventory() {
         />
       </div>
 
-      {/* 3. Main Section: Stock Movement History Log */}
+      {/* 3. Filtered Products Section (shown when navigated with ?filter=low-stock or ?filter=out-of-stock) */}
+      {(() => {
+        const activeFilter = searchParams.get('filter');
+        if (activeFilter !== 'low-stock' && activeFilter !== 'out-of-stock') {
+          return null;
+        }
+        const isOut = activeFilter === 'out-of-stock';
+        const filtered = products.filter((p) => {
+          const qty = Number(p.stock ?? 0);
+          const min = Number(p.minStock ?? 0);
+          return isOut ? qty <= 0 : qty > 0 && qty <= min;
+        });
+
+        return (
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {isOut ? 'Out of Stock Products' : 'Low Stock Products'}
+                </h2>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
+                    isOut
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}
+                >
+                  {isLoading ? '—' : `${filtered.length} ${filtered.length === 1 ? 'Product' : 'Products'}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSearchParams({})}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 self-start sm:self-auto cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Clear Filter</span>
+              </button>
+            </div>
+            {isLoading ? (
+              <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                <span>Loading filtered products...</span>
+              </div>
+            ) : filtered.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                {isOut
+                  ? 'No out-of-stock products found.'
+                  : 'No low-stock products found.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filtered.map((p) => (
+                  <div
+                    key={p.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{p.name}</p>
+                      <p className="text-xs font-mono text-slate-500">{p.sku}</p>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs shrink-0">
+                      <span className="font-bold text-slate-900">
+                        Stock: {p.stock} {p.unit}
+                      </span>
+                      <span className="text-slate-500">Min: {p.minStock}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 4. Main Section: Stock Movement History Log */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
           <div>

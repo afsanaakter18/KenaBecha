@@ -188,11 +188,24 @@ function validateCheckoutPayload(body) {
     ? String(input.idempotency_key).trim().slice(0, 120)
     : null;
 
+  const rawInitialMethod = typeof input.initial_payment_method === "string"
+    ? input.initial_payment_method.trim().toLowerCase()
+    : "";
+  let initialPaymentMethod = null;
+  if (rawInitialMethod !== "") {
+    if (!PAID_RECORD_METHODS.has(rawInitialMethod)) {
+      errors.push("initial_payment_method must be one of: cash, bkash, nagad, card");
+    } else {
+      initialPaymentMethod = rawInitialMethod;
+    }
+  }
+
   return {
     errors,
     data: {
       items: normalizedItems,
       payment_method: rawMethod,
+      initial_payment_method: initialPaymentMethod,
       discount_percent: discountPercent,
       explicit_discount: explicitDiscount,
       tendered_amount: tenderedAmount,
@@ -241,9 +254,26 @@ router.get("/", async (req, res) => {
       itemsBySaleId.get(item.sale_id).push(item);
     }
 
+    const [paymentRows] = await pool.query(
+      `SELECT *
+       FROM payments
+       WHERE sale_id IN (${placeholders})
+       ORDER BY id ASC`,
+      saleIds
+    );
+
+    const paymentsBySaleId = new Map();
+    for (const payment of paymentRows) {
+      if (!paymentsBySaleId.has(payment.sale_id)) {
+        paymentsBySaleId.set(payment.sale_id, []);
+      }
+      paymentsBySaleId.get(payment.sale_id).push(payment);
+    }
+
     const enriched = rows.map((row) => ({
       ...row,
       items: itemsBySaleId.get(row.id) || [],
+      payments: paymentsBySaleId.get(row.id) || [],
     }));
 
     res.json({ success: true, count: enriched.length, data: enriched });
@@ -574,9 +604,12 @@ router.post("/", async (req, res) => {
       );
     }
 
-    // 3. Record payment row for non-baki paid amounts (payments.payment_method ENUM: cash, bkash, nagad, card)
+    // 3. Record payment row when amountPaid > 0 (payments.payment_method ENUM: cash, bkash, nagad, card)
     let paymentId = null;
-    if (amountPaid > 0 && PAID_RECORD_METHODS.has(data.payment_method)) {
+    const recordedPaymentMethod = PAID_RECORD_METHODS.has(data.payment_method)
+      ? data.payment_method
+      : data.initial_payment_method || "cash";
+    if (amountPaid > 0 && PAID_RECORD_METHODS.has(recordedPaymentMethod)) {
       const [payResult] = await connection.query(
         `INSERT INTO payments
           (customer_id, sale_id, payment_type, amount, payment_method, reference_number)
@@ -585,7 +618,7 @@ router.post("/", async (req, res) => {
           data.customer_id,
           saleId,
           amountPaid,
-          data.payment_method,
+          recordedPaymentMethod,
           data.reference_number,
         ]
       );
@@ -661,6 +694,131 @@ router.post("/", async (req, res) => {
 
     console.error("POS checkout failed:", error.message);
     return sendError(res, 500, "Failed to complete POS checkout");
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+});
+
+// POST /api/sales/:id/payments - collect partial or full due payment for an existing sale
+router.post("/:id/payments", async (req, res) => {
+  const saleId = parsePositiveInt(req.params.id);
+  if (!saleId) {
+    return sendError(res, 400, "Sale id must be a positive whole number");
+  }
+
+  const input = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+  const amount = roundCurrency(parseNonNegativeNumber(input.amount));
+  const method = typeof input.payment_method === "string"
+    ? input.payment_method.trim().toLowerCase()
+    : "";
+  const referenceNumber = typeof input.reference_number === "string" && input.reference_number.trim() !== ""
+    ? input.reference_number.trim().slice(0, 100)
+    : null;
+
+  const errors = [];
+  if (Number.isNaN(amount) || amount <= 0) {
+    errors.push("amount must be a number greater than 0");
+  }
+  if (!PAID_RECORD_METHODS.has(method)) {
+    errors.push("payment_method must be one of: cash, bkash, nagad, card");
+  }
+  if (errors.length > 0) {
+    return sendError(res, 400, "Validation failed", { errors });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [saleRows] = await connection.query(
+      "SELECT * FROM sales WHERE id = ? FOR UPDATE",
+      [saleId]
+    );
+    if (saleRows.length === 0) {
+      await connection.rollback();
+      return sendError(res, 404, "Sale not found");
+    }
+
+    const sale = saleRows[0];
+    const currentStatus = String(sale.status || "").toLowerCase();
+    if (currentStatus === "cancelled") {
+      await connection.rollback();
+      return sendError(res, 400, "Cannot collect payment on a cancelled sale");
+    }
+
+    const currentPaid = roundCurrency(sale.amount_paid);
+    const currentDue = roundCurrency(sale.due_amount);
+
+    if (currentDue <= 0) {
+      await connection.rollback();
+      return sendError(res, 400, "This sale is already fully paid");
+    }
+
+    if (amount > currentDue) {
+      await connection.rollback();
+      return sendError(
+        res,
+        400,
+        `Payment amount (৳${amount}) cannot exceed remaining due (৳${currentDue})`
+      );
+    }
+
+    const [payResult] = await connection.query(
+      `INSERT INTO payments
+        (customer_id, sale_id, payment_type, amount, payment_method, reference_number)
+       VALUES (?, ?, 'customer_payment', ?, ?, ?)`,
+      [sale.customer_id, saleId, amount, method, referenceNumber]
+    );
+
+    const newAmountPaid = roundCurrency(currentPaid + amount);
+    const newDueAmount = roundCurrency(Math.max(0, currentDue - amount));
+    const newStatus = newDueAmount === 0 ? "paid" : "partial";
+
+    // Keep original sales.payment_method unchanged for audit history
+    await connection.query(
+      `UPDATE sales
+       SET amount_paid = ?, due_amount = ?, status = ?
+       WHERE id = ?`,
+      [newAmountPaid, newDueAmount, newStatus, saleId]
+    );
+
+    await connection.commit();
+
+    return res.status(201).json({
+      success: true,
+      message: `Payment of ৳${amount} recorded for ${sale.invoice_number}`,
+      data: {
+        payment: {
+          id: payResult.insertId,
+          sale_id: saleId,
+          customer_id: sale.customer_id,
+          payment_type: "customer_payment",
+          amount,
+          payment_method: method,
+          reference_number: referenceNumber,
+          payment_date: new Date().toISOString(),
+        },
+        sale: {
+          ...sale,
+          amount_paid: newAmountPaid,
+          due_amount: newDueAmount,
+          status: newStatus,
+        },
+      },
+    });
+  } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error("Due collection rollback failed:", rollbackError.message);
+      }
+    }
+    console.error("Collect payment failed:", error.message);
+    return sendError(res, 500, "Failed to record payment");
   } finally {
     if (connection) {
       connection.release();

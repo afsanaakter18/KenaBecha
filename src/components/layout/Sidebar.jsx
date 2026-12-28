@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   ShoppingCart,
   Receipt,
+  RotateCcw,
   Package,
   Warehouse,
   Users,
@@ -14,6 +15,24 @@ import {
   LogOut,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { useAuth } from '../../auth/AuthContext';
+
+const NAV_KEY_MAP = {
+  Operations: 'nav.group.operations',
+  'Inventory & Catalog': 'nav.group.inventory',
+  'Business & People': 'nav.group.relationships',
+  Dashboard: 'nav.dashboard',
+  'Point of Sale (POS)': 'nav.pos',
+  'Sales History': 'nav.sales',
+  'Returns & Refunds': 'nav.returns',
+  Products: 'nav.products',
+  Inventory: 'nav.inventory',
+  Customers: 'nav.customers',
+  Suppliers: 'nav.suppliers',
+  'Sales & Reports': 'nav.reports',
+  Settings: 'nav.settings',
+};
 
 /**
  * Organized Navigation Sections for KenaBecha Enterprise Retail OS
@@ -39,6 +58,11 @@ const NAV_GROUPS = [
         name: 'Sales History',
         path: '/sales',
         icon: Receipt,
+      },
+      {
+        name: 'Returns & Refunds',
+        path: '/returns',
+        icon: RotateCcw,
       },
     ],
   },
@@ -159,6 +183,25 @@ export function Sidebar({
   onLogout,
   outletName = 'Main Outlet',
 }) {
+  const { t } = useLanguage();
+  const { logout, user } = useAuth();
+  const userRole = user?.role;
+  const ROLE_ROUTE_ALLOW = {
+    '/dashboard': ['super_admin', 'admin', 'manager', 'accountant'],
+    '/pos': ['super_admin', 'admin', 'manager', 'cashier'],
+    '/sales': ['super_admin', 'admin', 'manager', 'cashier', 'accountant'],
+    '/returns': ['super_admin', 'admin', 'manager', 'cashier', 'accountant'],
+    '/products': ['super_admin', 'admin', 'manager', 'inventory_staff', 'cashier', 'accountant'],
+    '/inventory': ['super_admin', 'admin', 'manager', 'inventory_staff', 'accountant'],
+    '/customers': ['super_admin', 'admin', 'manager', 'cashier', 'accountant'],
+    '/suppliers': ['super_admin', 'admin', 'manager', 'inventory_staff', 'accountant'],
+    '/reports': ['super_admin', 'admin', 'manager', 'accountant'],
+    '/settings': ['super_admin', 'admin'],
+  };
+  const canAccess = (path) => {
+    const allowed = ROLE_ROUTE_ALLOW[path];
+    return !allowed || !userRole || allowed.includes(userRole);
+  };
   const [internalActive, setInternalActive] = useState('/dashboard');
   const activePathOverride = activePath !== undefined ? activePath : internalActive;
 
@@ -169,11 +212,12 @@ export function Sidebar({
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     if (onLogout) {
       onLogout();
     } else {
-      console.log('KenaBecha: User logged out');
+      await logout();
+      window.location.href = '/login';
     }
     if (onClose) {
       onClose();
@@ -237,10 +281,10 @@ export function Sidebar({
           {NAV_GROUPS.map((group) => (
             <div key={group.groupTitle}>
               <p className="px-3 mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                {group.groupTitle}
+                {t(NAV_KEY_MAP[group.groupTitle], group.groupTitle)}
               </p>
               <nav className="space-y-1" aria-label={group.groupTitle}>
-                {group.items.map((item) => {
+                {group.items.filter((item) => canAccess(item.path)).map((item) => {
                   const Icon = item.icon;
                   return (
                     <SafeNavLink
@@ -267,7 +311,7 @@ export function Sidebar({
                                   : 'text-slate-400 group-hover:text-slate-200'
                               }`}
                             />
-                            <span className="truncate">{item.name}</span>
+                            <span className="truncate">{t(NAV_KEY_MAP[item.name], item.name)}</span>
                           </div>
 
                           {item.badge && (
@@ -277,7 +321,11 @@ export function Sidebar({
                                 'bg-blue-500/20 text-blue-300 border-blue-500/30'
                               }`}
                             >
-                              {item.badge}
+                              {item.badge === 'Live'
+                                ? t('nav.badge.live', 'Live')
+                                : item.badge === '12 Low'
+                                ? t('nav.badge.low', 'Low')
+                                : item.badge}
                             </span>
                           )}
                         </>
@@ -293,11 +341,11 @@ export function Sidebar({
         {/* Footer Area: Settings, Logout & Terminal Status */}
         <div className="border-t border-slate-800/80 px-3.5 py-3 space-y-1.5 bg-slate-900/60 shrink-0">
           <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            System
+            {t('nav.group.finance', 'System')}
           </p>
 
           <nav className="space-y-0.5" aria-label="System Navigation">
-            {BOTTOM_ITEMS.map((item) => {
+            {BOTTOM_ITEMS.filter((item) => canAccess(item.path)).map((item) => {
               const Icon = item.icon;
               return (
                 <SafeNavLink
@@ -322,7 +370,7 @@ export function Sidebar({
                             : 'text-slate-400 group-hover:text-slate-200'
                         }`}
                       />
-                      <span>{item.name}</span>
+                      <span>{t(NAV_KEY_MAP[item.name], item.name)}</span>
                     </>
                   )}
                 </SafeNavLink>
@@ -336,7 +384,7 @@ export function Sidebar({
               className="w-full group flex items-center gap-3 px-3 py-2 rounded-xl font-medium text-xs sm:text-sm text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-all duration-150 text-left cursor-pointer"
             >
               <LogOut className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-rose-400 transition-colors" />
-              <span>Logout</span>
+              <span>{t('nav.logout', 'Logout')}</span>
             </button>
           </nav>
 
