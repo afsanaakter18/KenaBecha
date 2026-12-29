@@ -63,6 +63,69 @@ router.post("/login", async (req, res) => {
   }
 });
 
+// POST /api/auth/demo-login - Enabled ONLY when DEMO_MODE=true and DEMO_USER_EMAIL is set
+router.post("/demo-login", async (req, res) => {
+  if (process.env.DEMO_MODE !== "true" || !process.env.DEMO_USER_EMAIL) {
+    return res.status(403).json({
+      success: false,
+      message: "Demo mode is not enabled on this server",
+    });
+  }
+
+  const demoEmail = process.env.DEMO_USER_EMAIL.trim().toLowerCase();
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, name, email, role, is_active FROM users WHERE LOWER(email) = ?`,
+      [demoEmail]
+    );
+    if (rows.length === 0 || Number(rows[0].is_active) !== 1) {
+      return res.status(404).json({
+        success: false,
+        message: "Demo account is unavailable",
+      });
+    }
+
+    const user = rows[0];
+    // Never allow demo login to issue a Super Admin or Admin session
+    if (user.role === "super_admin" || user.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Demo account must use a limited non-admin role",
+      });
+    }
+
+    const jti = crypto.randomBytes(24).toString("hex");
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    await pool.query(
+      `INSERT INTO user_sessions (user_id, token_jti, expires_at) VALUES (?, ?, ?)`,
+      [user.id, jti, expiresAt]
+    );
+
+    const token = signToken(user, jti);
+    await logAudit({
+      userId: user.id,
+      action: "demo_login",
+      entityType: "user",
+      entityId: user.id,
+      ip: req.ip,
+    });
+
+    return res.json({
+      success: true,
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    console.error("Demo login failed:", error.message);
+    return res.status(500).json({ success: false, message: "Demo login failed" });
+  }
+});
+
 // POST /api/auth/logout
 router.post("/logout", requireAuth, async (req, res) => {
   try {

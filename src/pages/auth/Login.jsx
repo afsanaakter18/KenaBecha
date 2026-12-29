@@ -124,6 +124,32 @@ export default function Login() {
                   : isBn ? 'লগইন করুন' : 'Sign In'}
               </span>
             </button>
+
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={async () => {
+                setError(null);
+                setIsSubmitting(true);
+                try {
+                  const base = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+                  const res = await fetch(`${base}/api/auth/demo-login`, { method: 'POST' });
+                  const json = await res.json().catch(() => null);
+                  if (!res.ok || !json?.success || !json?.token) {
+                    throw new Error(json?.message || (isBn ? 'ডেমো মোড চালু নেই' : 'Demo mode is unavailable'));
+                  }
+                  localStorage.setItem('kenabecha_auth_token', json.token);
+                  window.location.href = '/dashboard';
+                } catch (err) {
+                  setError(err.message);
+                } finally {
+                  setIsSubmitting(false);
+                }
+              }}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+            >
+              {isBn ? 'ডেমো দেখুন (Try Demo)' : 'Try Demo'}
+            </button>
           </form>
         </div>
 

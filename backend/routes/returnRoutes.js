@@ -14,37 +14,12 @@ let tablesEnsured = false;
 
 async function ensureReturnTables() {
   if (tablesEnsured) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS sale_returns (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      sale_id INT NOT NULL,
-      return_number VARCHAR(50) NOT NULL UNIQUE,
-      refund_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-      due_adjusted DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-      refund_method ENUM('cash','bkash','nagad','card','due_adjustment') NOT NULL DEFAULT 'cash',
-      reason TEXT NULL,
-      return_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT fk_sale_returns_sale FOREIGN KEY (sale_id) REFERENCES sales(id)
-    )
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS sale_return_items (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      return_id INT NOT NULL,
-      sale_item_id INT NOT NULL,
-      product_id INT NOT NULL,
-      quantity INT NOT NULL,
-      unit_price DECIMAL(10,2) NOT NULL,
-      refund_amount DECIMAL(10,2) NOT NULL,
-      item_condition ENUM('good','damaged') NOT NULL DEFAULT 'good',
-      CONSTRAINT fk_sri_return FOREIGN KEY (return_id) REFERENCES sale_returns(id) ON DELETE CASCADE,
-      CONSTRAINT fk_sri_sale_item FOREIGN KEY (sale_item_id) REFERENCES sale_items(id),
-      CONSTRAINT fk_sri_product FOREIGN KEY (product_id) REFERENCES products(id)
-    )
-  `);
+
+  await pool.query("SELECT 1 FROM sale_returns LIMIT 1");
+  await pool.query("SELECT 1 FROM sale_return_items LIMIT 1");
+
   tablesEnsured = true;
 }
-
 function sendError(res, status, message, extra = {}) {
   return res.status(status).json({ success: false, message, ...extra });
 }
