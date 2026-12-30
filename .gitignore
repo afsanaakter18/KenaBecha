@@ -27,3 +27,6 @@ dist-ssr
 .env
 .env.demo
 backend/.env.demo
+
+.vercel
+.env*
